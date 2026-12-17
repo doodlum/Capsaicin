@@ -259,6 +259,12 @@ void ScreenProbes_AccumulateRadiance(in uint query_index, in float3 radiance)
 }
 
 // Gets the cell and probe index for a given query.
+// Probes traced this frame: one per spawn tile.
+uint ScreenProbes_SpawnedProbeCount(in uint max_probe_spawn_count)
+{
+    return g_ScreenProbes_ProbeSpawnScanBuffer[max_probe_spawn_count - 1] + g_ScreenProbes_ProbeSpawnIndexBuffer[max_probe_spawn_count - 1];
+}
+
 uint2 ScreenProbes_GetCellAndProbeIndex(in uint query_index)
 {
     return uint2(query_index % (g_ScreenProbesConstants.probe_size * g_ScreenProbesConstants.probe_size),

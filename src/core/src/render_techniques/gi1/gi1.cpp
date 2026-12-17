@@ -1251,6 +1251,16 @@ RenderOptionList GI1::getRenderOptions() noexcept
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_use_multibounce, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_disable_albedo_textures, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_disable_specular_materials, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_glossy_reflections_compress, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_glossy_reflections_mirror_below, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_diffuse_compensation_fix, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hash_grid_cache_normal_key, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_reflection_reblur, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hash_grid_cache_keep_unsampled, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_glossy_reflections_stable_history, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hash_grid_cache_bounce_standin, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_nrd_performance, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_nrd_adaptive, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_hash_grid_cache_cell_size, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_hash_grid_cache_min_cell_size, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_hash_grid_cache_tile_cell_ratio, options_));
@@ -1301,6 +1311,16 @@ GI1::RenderOptions GI1::convertOptions(RenderOptionList const &options) noexcept
     RENDER_OPTION_GET(gi1_use_multibounce, newOptions, options)
     RENDER_OPTION_GET(gi1_disable_albedo_textures, newOptions, options)
     RENDER_OPTION_GET(gi1_disable_specular_materials, newOptions, options)
+    RENDER_OPTION_GET(gi1_glossy_reflections_compress, newOptions, options)
+    RENDER_OPTION_GET(gi1_glossy_reflections_mirror_below, newOptions, options)
+    RENDER_OPTION_GET(gi1_diffuse_compensation_fix, newOptions, options)
+    RENDER_OPTION_GET(gi1_hash_grid_cache_normal_key, newOptions, options)
+    RENDER_OPTION_GET(gi1_reflection_reblur, newOptions, options)
+    RENDER_OPTION_GET(gi1_hash_grid_cache_keep_unsampled, newOptions, options)
+    RENDER_OPTION_GET(gi1_glossy_reflections_stable_history, newOptions, options)
+    RENDER_OPTION_GET(gi1_hash_grid_cache_bounce_standin, newOptions, options)
+    RENDER_OPTION_GET(gi1_nrd_performance, newOptions, options)
+    RENDER_OPTION_GET(gi1_nrd_adaptive, newOptions, options)
     RENDER_OPTION_GET(gi1_hash_grid_cache_cell_size, newOptions, options)
     RENDER_OPTION_GET(gi1_hash_grid_cache_min_cell_size, newOptions, options)
     RENDER_OPTION_GET(gi1_hash_grid_cache_tile_cell_ratio, newOptions, options)
@@ -1331,6 +1351,16 @@ GI1::RenderOptions GI1::convertOptions(RenderOptionList const &options) noexcept
     RENDER_OPTION_GET(gi1_glossy_reflections_mark_fireflies_full_high_threshold, newOptions, options)
     RENDER_OPTION_GET(gi1_glossy_reflections_cleanup_fireflies_half_radius, newOptions, options)
     RENDER_OPTION_GET(gi1_glossy_reflections_cleanup_fireflies_full_radius, newOptions, options)
+#ifdef GI1_NRD_SDK
+    if (newOptions.gi1_reflection_reblur)
+    {
+        // ReBLUR replaces GI-1's reflection filters and does its own checkerboard reconstruction.
+        newOptions.gi1_glossy_reflections_denoiser_mode = 2;
+        newOptions.gi1_glossy_reflections_halfres       = false;
+    }
+#else
+    newOptions.gi1_reflection_reblur = false;
+#endif
     return newOptions;
 }
 
@@ -1429,6 +1459,19 @@ bool GI1::init(CapsaicinInternal const &capsaicin) noexcept
     {
         base_defines.push_back("USE_MULTI_BOUNCE");
     }
+    if (options_.gi1_hash_grid_cache_keep_unsampled) base_defines.push_back("GI1_HG_KEEP_UNSAMPLED");
+    if (options_.gi1_glossy_reflections_stable_history)
+    {
+        // Reflection history kept through noise (see ReprojectReflections): rejection relative to the
+        // local spread, a wider clamp around a 3x3 mean, looser thin-geometry matching, 32 frames.
+        for (char const *d : {"GI1_REFL_TOL=2.0f", "GI1_REFL_STD=3.0f", "GI1_REFL_HIST=32.0f", "GI1_REFL_DISOCC=0.5f", "GI1_REFL_BOX"})
+            base_defines.push_back(d);
+    }
+    std::string const standin_define = "GI1_RECURSIVE_STANDIN=" + std::to_string(options_.gi1_hash_grid_cache_bounce_standin) + "f";
+    if (options_.gi1_hash_grid_cache_bounce_standin > 0.0F)
+        base_defines.push_back(standin_define.c_str());
+    if (options_.gi1_reflection_reblur) base_defines.push_back("GI1_REBLUR_REFLECTIONS");
+    if (options_.gi1_reflection_reblur) base_defines.push_back("GI1_REFLECTION_SCREEN_TRACE");
     auto const base_define_count = static_cast<uint32_t>(base_defines.size());
 
     std::vector<char const *> resampling_defines = base_defines;
@@ -1695,6 +1738,12 @@ bool GI1::init(CapsaicinInternal const &capsaicin) noexcept
     filter_gi_kernel_ =
         gfxCreateComputeKernel(gfx_, gi1_program_, "FilterGI", base_defines.data(), base_define_count);
 
+    if (options_.gi1_reflection_reblur)
+    {
+        reblur_kernels_[0] = gfxCreateComputeKernel(gfx_, gi1_program_, "ReblurPack", base_defines.data(), base_define_count);
+        reblur_kernels_[1] = gfxCreateComputeKernel(gfx_, gi1_program_, "ReblurUnpack", base_defines.data(), base_define_count);
+    }
+
     // Ensure our scratch memory is allocated
     screen_probes_.ensureMemoryIsAllocated(capsaicin);
     hash_grid_cache_.ensureMemoryIsAllocated(options_, debug_view_);
@@ -1735,7 +1784,11 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         || options.gi1_use_multibounce != options_.gi1_use_multibounce
         || light_sampler->needsRecompile(capsaicin) || needs_debug_view
         || options_.gi1_use_dxr10 != options.gi1_use_dxr10
-        || options_.gi1_hash_grid_cache_debug_stats != options.gi1_hash_grid_cache_debug_stats;
+        || options_.gi1_hash_grid_cache_debug_stats != options.gi1_hash_grid_cache_debug_stats
+        || options_.gi1_reflection_reblur != options.gi1_reflection_reblur
+        || options_.gi1_hash_grid_cache_keep_unsampled != options.gi1_hash_grid_cache_keep_unsampled
+        || options_.gi1_glossy_reflections_stable_history != options.gi1_glossy_reflections_stable_history
+        || options_.gi1_hash_grid_cache_bounce_standin != options.gi1_hash_grid_cache_bounce_standin;
 
     bool const needs_hash_grid_clear =
         options_.gi1_hash_grid_cache_cell_size != options.gi1_hash_grid_cache_cell_size
@@ -1987,6 +2040,10 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
     gfxProgramSetParameter(gfx_, gi1_program_, "g_BufferDimensions", capsaicin.getRenderDimensions());
     gfxProgramSetParameter(
         gfx_, gi1_program_, "g_UseDirectLighting", options_.gi1_use_direct_lighting ? 1 : 0);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_GlossyCompress", options_.gi1_glossy_reflections_compress);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_HashGridNormalKey", options_.gi1_hash_grid_cache_normal_key ? 1U : 0U);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_DiffuseCompensationFix", options_.gi1_diffuse_compensation_fix ? 1U : 0U);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_GlossyMirrorBelow", options_.gi1_glossy_reflections_mirror_below ? 1U : 0U);
     gfxProgramSetParameter(gfx_, gi1_program_, "g_UseTemporalFeedback",
         options_.gi1_use_temporal_feedback ? (options.gi1_use_multibounce ? 0 : 1) : 0);
     gfxProgramSetParameter(
@@ -2528,6 +2585,7 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
     }
 
+
     // Blend the new results into the probe grid
     {
         TimedSection const timed_section(*this, "BlendScreenProbes");
@@ -2866,6 +2924,18 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDispatch(gfx_, num_groups_x, num_groups_y, 1);
     }
 
+#ifdef GI1_NRD_SDK
+    // Full-res ReBLUR in place of all of GI-1's reflection filters.
+    if (!options_.gi1_disable_specular_materials && options.gi1_reflection_reblur)
+    {
+        if (!renderReblurReflections(capsaicin, needs_recompile))
+        {
+            GFX_PRINTLN("ReBLUR reflections failed, returning to the GI-1 denoiser.");
+            capsaicin.setOption<bool>("gi1_reflection_reblur", false);
+        }
+    }
+    else
+#endif
     // No denoiser
     if (!options_.gi1_disable_specular_materials && options.gi1_glossy_reflections_denoiser_mode == 2)
     {
@@ -3110,6 +3180,14 @@ void GI1::terminate() noexcept
     gfxDestroyBuffer(gfx_, dispatch_command_buffer_);
 
     gfxDestroyProgram(gfx_, gi1_program_);
+    for (auto &kernel : reblur_kernels_)
+    {
+        gfxDestroyKernel(gfx_, kernel);
+        kernel = {};
+    }
+#ifdef GI1_NRD_SDK
+    releaseNrd();
+#endif
     gfxDestroyKernel(gfx_, resolve_gi1_kernel_);
     gfxDestroyKernel(gfx_, clear_counters_kernel_);
     gfxDestroyKernel(gfx_, generate_draw_kernel_);
@@ -3211,6 +3289,14 @@ void GI1::renderGUI(CapsaicinInternal &capsaicin) const noexcept
         ImGui::Checkbox("Disable Specular Materials", &disable_specular))
     {
         capsaicin.setOption<bool>("gi1_disable_specular_materials", disable_specular);
+    }
+    {
+#ifdef GI1_NRD_SDK
+        int reblur = options_.gi1_reflection_reblur ? 1 : 0;
+        char const *denoisers[] = {"GI-1", "ReBLUR, full-res checkerboard, screen trace first"};
+        if (ImGui::Combo("Reflection denoiser", &reblur, denoisers, 2))
+            capsaicin.setOption<bool>("gi1_reflection_reblur", reblur != 0);
+#endif
     }
 
     if (ImGui::CollapsingHeader("Hash Grid Cache", ImGuiTreeNodeFlags_None))

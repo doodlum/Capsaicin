@@ -39,6 +39,22 @@ int2   g_BlurDirection;
 uint2  g_BufferDimensions;
 uint   g_UseDirectLighting;
 uint   g_UseTemporalFeedback;
+// Reflection samples are denoised as x / (1 + k x) and restored with y / (1 - k y): k = 1 (upstream)
+// keeps fireflies down but averaging compressed values reads dark where bright and dark samples mix.
+float  g_GlossyCompress;
+float3 GlossyCompress(float3 x) { return x / (1.0f + g_GlossyCompress * x); }
+float3 GlossyExpand(float3 y) { return y / max(1.0f - g_GlossyCompress * y, 1e-3f); }
+// A GGX direction sampled about the normal-mapped normal can point below the surface itself, mostly at
+// grazing views. Upstream traced those into the surface (or skipped them), which read black and made
+// glossy floors far too dark. Mirror them back above the geometric surface instead.
+uint g_GlossyMirrorBelow;
+uint g_HashGridNormalKey;
+float3 GlossyAboveSurface(float3 direction, float3 geometry_normal)
+{
+    float d = dot(direction, geometry_normal);
+    if (g_GlossyMirrorBelow == 0 || d >= 1e-3f) return direction;
+    return normalize(direction - (2.0f * d - 1e-3f) * geometry_normal);
+}
 
 Texture2D g_DepthBuffer;
 Texture2D g_GeometryNormalBuffer;
@@ -125,6 +141,21 @@ ConstantBuffer<GlossyReflectionsAtrousConstants> g_GlossyReflectionsAtrousConsta
 #include "gi_denoiser.hlsl"
 
 #define MAX_HIT_DISTANCE 1e9f
+
+// Hash grid cells were keyed by the incoming ray's direction, so a bounce ray rarely met a cell that
+// any other ray had lit and cached light could not chain from one bounce to the next. Keyed by the
+// hit surface's geometric normal (pointing along the ray, as the direction did), every ray reaching
+// a surface shares its cells.
+float3 HashGridCache_KeyDirection(HitInfo hit, float3 ray_direction)
+{
+    if (g_HashGridNormalKey == 0) return ray_direction;
+    Instance instance  = g_InstanceBuffer[hit.instanceIndex];
+    float3x4 transform = g_TransformBuffer[instance.transform_index];
+    Triangle tri       = fetchVertices(instance, hit.primitiveIndex);
+    float3   n         = normalize(transformNormal(cross(tri.v1 - tri.v0, tri.v2 - tri.v0), transform));
+    return dot(n, ray_direction) > 0.0f ? n : -n;
+}
+
 
 struct [raypayload] PopulateScreenProbesPayload
 {
@@ -632,6 +663,7 @@ void PatchScreenProbes(in uint did : SV_DispatchThreadID)
     float3 normal       = g_GeometryNormalBuffer.Load(int3(seed, 0)).xyz;
     bool   is_sky_pixel = (dot(normal, normal) == 0.0f ? true : false);
 
+
     if (is_sky_pixel)
     {
         return; // sky pixel
@@ -648,8 +680,7 @@ void SampleScreenProbes(in uint did : SV_DispatchThreadID, in uint local_id : SV
 {
     uint max_probe_spawn_count = ((g_BufferDimensions.x + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size)
                                * ((g_BufferDimensions.y + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size);
-    uint probe_count           = g_ScreenProbes_ProbeSpawnScanBuffer[max_probe_spawn_count - 1]
-                               + g_ScreenProbes_ProbeSpawnIndexBuffer[max_probe_spawn_count - 1];
+    uint probe_count           = ScreenProbes_SpawnedProbeCount(max_probe_spawn_count);
 
     uint2 cell_and_probe_index = ScreenProbes_GetCellAndProbeIndex(did);
     uint  cell_index           = cell_and_probe_index.x;
@@ -745,7 +776,11 @@ void SampleScreenProbes(in uint did : SV_DispatchThreadID, in uint local_id : SV
                 }
 
                 float2 remap_uv         = mapToHemiOctahedronInverse(mul(reprojected_dir, CreateTBN(normal)));
-                uint2  remap_cell       = uint2(remap_uv * g_ScreenProbesConstants.probe_size);
+                if (any(!isfinite(remap_uv)) || !isfinite(reprojected_len))
+                {
+                    continue;   // degenerate reprojection (would index outside the probe's cells)
+                }
+                uint2  remap_cell       = min(uint2(saturate(remap_uv) * g_ScreenProbesConstants.probe_size), g_ScreenProbesConstants.probe_size - 1);
                 uint   remap_cell_index = remap_cell.x + remap_cell.y * g_ScreenProbesConstants.probe_size;
                 uint4  remap_radiance   = ScreenProbes_QuantizeRadiance(float4(probe_radiance.xyz, reprojected_len));
 
@@ -831,7 +866,11 @@ void SampleScreenProbes(in uint did : SV_DispatchThreadID, in uint local_id : SV
                         if (dot(normal, reprojected_dir) > 0.0f)
                         {
                             float2 remap_uv         = mapToHemiOctahedronInverse(mul(reprojected_dir, CreateTBN(normal)));
-                            uint2  remap_cell       = uint2(remap_uv * g_ScreenProbesConstants.probe_size);
+                            // A cached probe not yet written (or degenerate) gives a non-finite direction: its
+                            // cell index would land outside this probe's shared-memory cells.
+                            if (all(isfinite(remap_uv)) && isfinite(reprojected_len))
+                            {
+                            uint2  remap_cell       = min(uint2(saturate(remap_uv) * g_ScreenProbesConstants.probe_size), g_ScreenProbesConstants.probe_size - 1);
                             uint   remap_cell_index = remap_cell.x + remap_cell.y * g_ScreenProbesConstants.probe_size;
                             uint4  remap_radiance   = ScreenProbes_QuantizeRadiance(float4(cached_probe_radiance.xyz, reprojected_len));
 
@@ -840,6 +879,7 @@ void SampleScreenProbes(in uint did : SV_DispatchThreadID, in uint local_id : SV
                             InterlockedAdd(lds_ScreenProbes_RadianceValues[(remap_cell_index << 2) + 2], remap_radiance.z);
                             InterlockedAdd(lds_ScreenProbes_RadianceValues[(remap_cell_index << 2) + 3], remap_radiance.w);
                             InterlockedAdd(lds_ScreenProbes_RadianceSampleCounts[remap_cell_index], 1);
+                            }
                         }
                     }
 
@@ -988,7 +1028,7 @@ void PopulateScreenProbesHandleHit(uint did, inout PopulateScreenProbesPayload p
     HashGridCache_Data data;
     data.eye_position = g_Eye;
     data.hit_position = ray.origin + (payload.hit_dist * ray.direction);
-    data.direction    = ray.direction;
+    data.direction    = HashGridCache_KeyDirection(hit_info, ray.direction);
     data.hit_distance = payload.hit_dist;
 
     uint tile_index;
@@ -1108,8 +1148,7 @@ void PopulateScreenProbes(uint did)
 {
     uint max_probe_spawn_count = ((g_BufferDimensions.x + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size)
                                * ((g_BufferDimensions.y + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size);
-    uint probe_count           = g_ScreenProbes_ProbeSpawnScanBuffer[max_probe_spawn_count - 1]
-                               + g_ScreenProbes_ProbeSpawnIndexBuffer[max_probe_spawn_count - 1];
+    uint probe_count           = ScreenProbes_SpawnedProbeCount(max_probe_spawn_count);
 
     uint2 cell_and_probe_index = ScreenProbes_GetCellAndProbeIndex(did);
     uint  probe_index          = cell_and_probe_index.y;
@@ -1168,8 +1207,7 @@ void BlendScreenProbes(in uint did : SV_DispatchThreadID, in uint local_id : SV_
 {
     uint max_probe_spawn_count = ((g_BufferDimensions.x + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size)
                                * ((g_BufferDimensions.y + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size);
-    uint probe_count           = g_ScreenProbes_ProbeSpawnScanBuffer[max_probe_spawn_count - 1]
-                               + g_ScreenProbes_ProbeSpawnIndexBuffer[max_probe_spawn_count - 1];
+    uint probe_count           = ScreenProbes_SpawnedProbeCount(max_probe_spawn_count);
 
     uint2 cell_and_probe_index = ScreenProbes_GetCellAndProbeIndex(did);
     uint  cell_index           = cell_and_probe_index.x;
@@ -1358,8 +1396,7 @@ void FilterScreenProbes(in uint did : SV_DispatchThreadID)
 {
     uint max_probe_spawn_count = ((g_BufferDimensions.x + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size)
                                * ((g_BufferDimensions.y + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size);
-    uint probe_count           = g_ScreenProbes_ProbeSpawnScanBuffer[max_probe_spawn_count - 1]
-                               + g_ScreenProbes_ProbeSpawnIndexBuffer[max_probe_spawn_count - 1];
+    uint probe_count           = ScreenProbes_SpawnedProbeCount(max_probe_spawn_count);
 
     uint2 cell_and_probe_index = ScreenProbes_GetCellAndProbeIndex(did);
     uint  cell_index           = cell_and_probe_index.x;
@@ -1447,8 +1484,7 @@ void ProjectScreenProbes(in uint did : SV_DispatchThreadID, in uint local_id : S
 {
     uint max_probe_spawn_count = ((g_BufferDimensions.x + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size)
                                * ((g_BufferDimensions.y + g_ScreenProbesConstants.probe_spawn_tile_size - 1) / g_ScreenProbesConstants.probe_spawn_tile_size);
-    uint probe_count           = g_ScreenProbes_ProbeSpawnScanBuffer[max_probe_spawn_count - 1]
-                               + g_ScreenProbes_ProbeSpawnIndexBuffer[max_probe_spawn_count - 1];
+    uint probe_count           = ScreenProbes_SpawnedProbeCount(max_probe_spawn_count);
 
     uint2 cell_and_probe_index = ScreenProbes_GetCellAndProbeIndex(did);
     uint  cell_index           = cell_and_probe_index.x;
@@ -1671,6 +1707,7 @@ void InterpolateScreenProbes(in uint2 did : SV_DispatchThreadID)
         float roughnessAlpha = ClampAlphaRoughness(ConvertPerceptualRoughnessToAlpha(roughness));
         float3 newLight = sampleGGX(roughnessAlpha, localView, s);
         float3 direction = normalize(localRotation.inverse().transform(newLight));
+        direction = GlossyAboveSurface(direction, normalize(2.0f * g_GeometryNormalBuffer.Load(int3(did, 0)).xyz - 1.0f));
 
         for (uint k = 0; k < 4; ++k)
         {
@@ -1689,7 +1726,7 @@ void InterpolateScreenProbes(in uint2 did : SV_DispatchThreadID)
             radiance += w[k] * g_ScreenProbes_ProbeBuffer[probe_pos].xyz;
         }
 
-        radiance.xyz /= (1.0f + radiance.xyz);
+        radiance.xyz = GlossyCompress(radiance.xyz);
 
         if (g_GlossyReflectionsConstants.half_res && GlossyReflections_QueueSample(did))
         {
@@ -1763,7 +1800,7 @@ void PopulateMultibounceCellsHandleHit(uint did, PopulateMultibounceCellsPayload
     HashGridCache_Data data;
     data.eye_position = g_Eye;
     data.hit_position = ray.origin + (hit_dist * ray.direction);
-    data.direction    = ray.direction;
+    data.direction    = HashGridCache_KeyDirection(hit_info, ray.direction);
     data.hit_distance = hit_dist;
 
     uint tile_index;
@@ -1962,8 +1999,26 @@ void UpdateMultibounceCells(uint did)
     HashGridCache_FilteredRadianceDirect(cell_index, false, direct_radiance);
 
     float3 radiance = (direct_radiance.rgb / max(direct_radiance.w, 1.0f));
+    {
+        // The second hit's own cached bounces too: through the frames this carries every further
+        // bounce, where upstream stopped at the second hit's direct light (indoor scenes read dark).
+        float4 indirect_radiance;
+        HashGridCache_FilteredRadianceIndirect(cell_index, false, indirect_radiance);
+#ifdef GI1_RECURSIVE_STANDIN
+        // A cell that only second hits reach shoots no bounce rays of its own, so it never holds
+        // cached bounces and the chain broke there. Stand in the bounces cached where this ray started.
+        if (indirect_radiance.w <= 0.0f)
+        {
+            HashGridCache_FilteredRadianceIndirect(cell_index_base, false, indirect_radiance);
+            indirect_radiance.rgb *= GI1_RECURSIVE_STANDIN;
+        }
+#endif
+        radiance += indirect_radiance.rgb / max(indirect_radiance.w, 1.0f);
+    }
     radiance.rgb = (radiance.rgb * brdf) / pdf;
-    radiance.rgb /= 1.0 - g_HashGridCacheConstants.discard_multibounce_ray_probability;
+    // Upstream divided by the keep probability while counting only the kept rays, which weighted the
+    // second bounce 1 / 0.3 times over and stood in for the bounces it lacked. With the cached bounces
+    // read above, the plain average is right (and the recursion stays below unit gain).
     uint4 quantized_radiance = HashGridCache_QuantizeRadiance(radiance.rgb);
 
     if (dot(radiance, radiance) > 0.0f)
@@ -1978,7 +2033,10 @@ void UpdateMultibounceCells(uint did)
     if (bypass_cache)
     {
         uint query_index = g_HashGridCache_VisibilityQueryBuffer[did2];
-        ScreenProbes_AccumulateRadiance(query_index, GIDenoiser_RemoveNaNs(radiance.rgb));
+        // This ray's own estimate, not the cache's: 70% of rays drop their second bounce, and those add
+        // nothing here, so the kept ones count 1 / keep probability (the cache only counts kept rays).
+        float3 ray_radiance = radiance.rgb / (1.0 - g_HashGridCacheConstants.discard_multibounce_ray_probability);
+        ScreenProbes_AccumulateRadiance(query_index, GIDenoiser_RemoveNaNs(ray_radiance));
     }
 }
 
@@ -2174,7 +2232,13 @@ void UpdateTiles(in uint group_id : SV_GroupID, in uint2 group_thread_id : SV_Gr
         {
             direct_radiance = new_direct_radiance;
         }
+#ifdef GI1_HG_KEEP_UNSAMPLED
+        // A tile updates when any of its cells got samples. Upstream blended every cell toward this
+        // frame's samples, so a cell with none decayed toward black by 1/count a frame.
+        else if (new_direct_radiance.w > 0.0f)
+#else
         else
+#endif
         {
             direct_radiance = lerp(direct_radiance, new_direct_radiance, 1.0f / direct_sample_count);
         }
@@ -2192,7 +2256,13 @@ void UpdateTiles(in uint group_id : SV_GroupID, in uint2 group_thread_id : SV_Gr
         {
             indirect_radiance = new_indirect_radiance;
         }
+#ifdef GI1_HG_KEEP_UNSAMPLED
+        // Above all for cached bounces: a cell that only second hits reach gets no bounce samples of
+        // its own, so its bounces faded within frames of the view settling and still views read dark.
+        else if (new_indirect_radiance.w > 0.0f)
+#else
         else
+#endif
         {
             indirect_radiance = lerp(indirect_radiance, new_indirect_radiance, 1.0f / indirect_sample_count);
         }
@@ -2875,7 +2945,7 @@ void TraceReflectionsHandleHit(uint did, inout TraceReflectionsPayload payload, 
             HashGridCache_Data data;
             data.eye_position = g_Eye;
             data.hit_position = hit_position + jitter.x * t + jitter.y * b;
-            data.direction    = ray.direction;
+            data.direction    = HashGridCache_KeyDirection(hit_info, ray.direction);
             data.hit_distance = hit_distance;
 
             uint tile_index;
@@ -2929,6 +2999,97 @@ void TraceReflectionsTraceRay(uint did, inout TraceReflectionsPayload payload, R
     TraceRayClosest(ray, payload);
 #endif
 }
+
+#ifdef GI1_REFLECTION_SCREEN_TRACE
+// Screen trace before the world ray, after Assassin's Creed Shadows (SIGGRAPH 2025 Advances): a
+// short linear march of the depth buffer, refined by a binary search and a secant step. A hit
+// takes last frame's lit image there. A ray that leaves the screen, passes too far behind the
+// depth, or reaches its end continues as a world ray from its last visible position.
+#define GI1_SST_STEPS 16
+#define GI1_SST_REFINE 4
+#define GI1_SST_MIN_T 0.05f // against self intersection
+
+// The gap at screen parameter s between the depth buffer and the ray, positive in front.
+float Gi1SstGap(float4 h0, float4 h1, float s, out float u, out uint2 pixel, out bool on)
+{
+    u = (s / h1.w) / ((1 - s) / h0.w + s / h1.w); // perspective correct
+    float4 h = lerp(h0, h1, u);
+    float2 uv = float2(0.5f * h.x / h.w + 0.5f, 0.5f - 0.5f * h.y / h.w);
+    on = all(uv > 0) && all(uv < 1);
+    pixel = min(uint2(saturate(uv) * g_BufferDimensions), g_BufferDimensions - 1);
+    float d = g_DepthBuffer.Load(int3(pixel, 0)).x;
+    float scene = d > 0 ? toLinearDepth(d, g_NearFar) : 1e30f;
+    return scene - toLinearDepth(h.z / h.w, g_NearFar);
+}
+
+// True with the hit pixel and distance, or false with the distance the world ray resumes from.
+bool Gi1SstMarch(float3 origin, float3 dir, float reach, float jitter, out uint2 hitPixel, out float t)
+{
+    hitPixel = 0;
+    t = 0;
+    float4 h0 = mul(g_ViewProjection, float4(origin, 1));
+    float4 hd = mul(g_ViewProjection, float4(dir, 0));
+    if (hd.w < 0) reach = min(reach, 0.9f * (h0.w - g_NearFar.x) / -hd.w); // stay in front of the camera
+    if (reach <= GI1_SST_MIN_T) return false;
+    float4 h1 = h0 + hd * reach;
+    float lastS = 0, lastU = 0, lastGap = 1e-3f;
+    [loop] for (uint i = 0; i < GI1_SST_STEPS; ++i)
+    {
+        float s = (i + jitter) / GI1_SST_STEPS, u;
+        uint2 pixel;
+        bool on;
+        float gap = Gi1SstGap(h0, h1, s, u, pixel, on);
+        if (!on) { t = lastU * reach; return false; }
+        if (u * reach >= GI1_SST_MIN_T && gap < 0)
+        {
+            float rayDepth = toLinearDepth(g_DepthBuffer.Load(int3(pixel, 0)).x, g_NearFar);
+            if (-gap > 0.05f + 0.02f * rayDepth) { t = lastU * reach; return false; } // behind, not a hit
+            float a = lastS, b = s, ga = lastGap, gb = gap;
+            [loop] for (uint r = 0; r < GI1_SST_REFINE; ++r)
+            {
+                float m = 0.5f * (a + b), um, gm;
+                uint2 pm;
+                bool om;
+                gm = Gi1SstGap(h0, h1, m, um, pm, om);
+                if (gm >= 0) { a = m; ga = gm; } else { b = m; gb = gm; }
+            }
+            float m = a + (b - a) * ga / max(ga - gb, 1e-6f), um;
+            uint2 pm;
+            bool om;
+            Gi1SstGap(h0, h1, m, um, pm, om);
+            if (om) { pixel = pm; u = um; }
+            hitPixel = pixel;
+            t = u * reach;
+            return true;
+        }
+        lastS = s;
+        lastU = u;
+        lastGap = max(gap, 1e-3f);
+    }
+    t = reach;
+    return false;
+}
+
+// Last frame's lit image at a screen hit, when that surface faces the ray and was visible then.
+bool Gi1SstLight(uint2 pixel, float3 dir, out float3 light)
+{
+    light = 0;
+    float3 n = g_GeometryNormalBuffer.Load(int3(pixel, 0)).xyz;
+    if (dot(n, n) == 0) return false;
+    n = normalize(2 * n - 1);
+    if (dot(n, dir) >= 0) return false; // the back of a surface
+    float2 uv = (pixel + 0.5f) / g_BufferDimensions;
+    float depth = g_DepthBuffer.Load(int3(pixel, 0)).x;
+    float2 previous_uv = uv - g_VelocityBuffer.Load(int3(pixel, 0)).xy;
+    if (any(previous_uv <= 0) || any(previous_uv >= 1)) return false;
+    float previous_depth = toLinearDepth(g_PreviousDepthBuffer.SampleLevel(g_NearestSampler, previous_uv, 0).x, g_NearFar);
+    float3 previous_normal = normalize(2 * g_PreviousNormalBuffer.SampleLevel(g_NearestSampler, previous_uv, 0).xyz - 1);
+    float expected = toLinearDepth(transformPointProjection(uv, depth, g_Reprojection).z, g_NearFar);
+    if (abs(expected - previous_depth) / expected > 1e-2f || dot(n, previous_normal) < 0.95f) return false;
+    light = g_PrevCombinedIlluminationBuffer.SampleLevel(g_NearestSampler, previous_uv, 0).xyz;
+    return all(isfinite(light));
+}
+#endif
 
 void TraceReflections(in uint did)
 {
@@ -2985,6 +3146,7 @@ void TraceReflections(in uint did)
     float roughnessAlpha = ClampAlphaRoughness(ConvertPerceptualRoughnessToAlpha(roughness));
     float3 newLight = sampleGGX(roughnessAlpha, localView, s);
     float3 direction = normalize(localRotation.inverse().transform(newLight));
+    direction = GlossyAboveSurface(direction, normal);
 
     // Get sampled direction PDF
     float roughnessAlphaSqr = ClampAlphaRoughness(squared(roughnessAlpha));
@@ -3000,9 +3162,32 @@ void TraceReflections(in uint did)
     payload.s            = s;
     payload.hit_distance = TRACE_NONE_DISTANCE;
 
+#ifdef GI1_REFLECTION_SCREEN_TRACE
+    // AC Shadows' specular reach: 4 m near the camera, doubling past 16 m, shorter when rough.
+    float camera_distance = length(world - g_Eye);
+    float reach = 4.0f * max(1.0f, exp2(floor(log2(max(camera_distance, 1e-3f) / 16.0f)) + 1.0f))
+                * (1.0f - roughness * roughness + 0.1f);
+    uint2  screen_pixel;
+    float  screen_t;
+    float3 screen_light;
+    bool   settled = Gi1SstMarch(ray.origin, direction, reach, blue_noise_sampler.rand(), screen_pixel, screen_t)
+                  && Gi1SstLight(screen_pixel, direction, screen_light);
+    if (settled)
+    {
+        payload.radiance     = max(screen_light, 0);
+        payload.hit_distance = screen_t;
+    }
+    else
+    {
+        // Continue from the last visible position.
+        ray.range.x = max(ray.range.x, screen_t - GI1_SST_MIN_T);
+        TraceReflectionsTraceRay(did, payload, ray);
+    }
+#else
     TraceReflectionsTraceRay(did, payload, ray);
+#endif
 
-    payload.radiance /= (1.0f + payload.radiance);
+    payload.radiance = GlossyCompress(payload.radiance);
 
     int2 half_pos = GlossyReflections_FullToHalfRes(full_pos);
     g_GlossyReflections_SpecularBuffer[half_pos]  = float4(payload.radiance, payload.hit_distance);
@@ -3271,14 +3456,17 @@ void ResolveReflections_SplitRatioEstimatorY(in uint2 did : SV_DispatchThreadID)
     float3 reflection_average = reflection.xyz;
     float3 reflection_std     = sqrt(max(abs(reflection_average_squared - reflection_average * reflection_average), 0));
 
-    reflection.xyz         /= max(1.0f - reflection.xyz, 1e-3f);
-    reflection_std.xyz     /= max(1.0f - reflection_std.xyz, 1e-3f);
+    reflection.xyz         = GlossyExpand(reflection.xyz);
+    reflection_std.xyz     = GlossyExpand(reflection_std.xyz);
 
     g_GlossyReflections_ReflectionsBuffer[full_pos] = reflection;
     g_GlossyReflections_StandardDevBuffer[full_pos] = float4(reflection_std, 1.f);
 }
 
 [numthreads(8, 8, 1)]
+#ifndef GI1_REFL_DISOCC
+#define GI1_REFL_DISOCC 0.9f
+#endif
 void ReprojectReflections(in uint2 did : SV_DispatchThreadID)
 {
     uint2 full_pos = did;
@@ -3334,11 +3522,11 @@ void ReprojectReflections(in uint2 did : SV_DispatchThreadID)
                                             exp(-abs(previous_hit_linear_depths - linear_depth.xxxx) / linear_depth.xxxx * 1.0f);
 
         float4 previous_hit_color_and_count = 0;
-        if (all(previous_hit_dissoclusions > 0.9))
+        if (all(previous_hit_dissoclusions > GI1_REFL_DISOCC))
         {
             previous_hit_color_and_count = g_PreviousReflectionBuffer.SampleLevel(g_TextureSampler, previous_hit_uv, 0.0f);
         }
-        else if (any(previous_hit_dissoclusions > 0.9f))
+        else if (any(previous_hit_dissoclusions > GI1_REFL_DISOCC))
         {
             int   max_index = 0;
             float max_dissoclusion = previous_hit_dissoclusions[max_index];
@@ -3377,11 +3565,11 @@ void ReprojectReflections(in uint2 did : SV_DispatchThreadID)
                                         exp(-abs(previous_linear_depths - linear_depth.xxxx) / linear_depth.xxxx * 1.0f);
 
         float4 previous_color_and_count = 0;
-        if (all(previous_dissoclusions > 0.9))
+        if (all(previous_dissoclusions > GI1_REFL_DISOCC))
         {
             previous_color_and_count = g_PreviousReflectionBuffer.SampleLevel(g_TextureSampler, previous_uv, 0.0f);
         }
-        else if (any(previous_dissoclusions > 0.9f))
+        else if (any(previous_dissoclusions > GI1_REFL_DISOCC))
         {
             int   max_index = 0;
             float max_dissoclusion = previous_dissoclusions[max_index];
@@ -3411,17 +3599,52 @@ void ReprojectReflections(in uint2 did : SV_DispatchThreadID)
         // Local neighborhood
         float3 neighborhood_average   = color;
         float3 neighborhood_std       = g_GlossyReflections_StandardDevBuffer[full_pos].xyz;
+#ifdef GI1_REFL_BOX
+        {
+            // Centre the history box on the 3x3 mean of the filtered input, not on this pixel's own
+            // noisy value: the box then holds still from frame to frame and so does the history.
+            float3 m1 = 0.0f, m2 = 0.0f;
+            float  n  = 0.0f;
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x)
+                {
+                    int2 q = int2(full_pos) + int2(x, y);
+                    if (any(q < 0) || any(q >= int2(GlossyReflections_FullRes()))) continue;
+                    if (g_RoughnessBuffer.Load(int3(q, 0)).x > g_GlossyReflectionsConstants.high_roughness_threshold) continue;
+                    float3 c = g_GlossyReflections_ReflectionsBuffer[q].rgb;
+                    m1 += c; m2 += c * c; n += 1.0f;
+                }
+            m1 /= max(n, 1.0f);
+            neighborhood_average = m1;
+            neighborhood_std     = max(neighborhood_std, sqrt(max(m2 / max(n, 1.0f) - m1 * m1, 0.0f)));
+        }
+#endif
 
         // BE CAREFUL: depending on noise amount, this can create large blocky or boily artifacts (depends on ratio estimator filter)
-        float  neighborhood_std_scale = 1.f;    // 2.f == 75%, 3.f == 89%, 4.f == 94%
+#ifndef GI1_REFL_STD
+#define GI1_REFL_STD 1.0f
+#endif
+#ifndef GI1_REFL_HIST
+#define GI1_REFL_HIST 8.0f
+#endif
+        float  neighborhood_std_scale = GI1_REFL_STD;    // 2.f == 75%, 3.f == 89%, 4.f == 94%
         float3 neighborhood_min       = neighborhood_average - neighborhood_std_scale * neighborhood_std;
         float3 neighborhood_max       = neighborhood_average + neighborhood_std_scale * neighborhood_std;
 
         // Dual source blending
         // BE CAREFUL: this logic breaks if neighborhood_average isn't stable enough (too much input noise)
         float  luminance_diff_scale = -1e2f * exp2(g_Exposure[0]); // BE CAREFUL: depends on Median heavily
+#ifdef GI1_REFL_TOL
+        // History is rejected by how far it sits from the local mean in units of the local spread.
+        // Upstream used an absolute difference scaled by exposure (and took no absolute value), so
+        // on dark glossy objects ordinary noise discarded the history every frame: they flickered.
+        float  history_tolerance    = max(GI1_REFL_TOL * luminance(neighborhood_std), 0.02f * luminance(neighborhood_average)) + 1e-6f;
+        float  previous_hit_weight  = (previous_hit_count > 0.f ? 1.f : 0.f) * exp2(-abs(luminance(previous_hit_color - neighborhood_average)) / history_tolerance);
+        float  previous_weight      = (previous_count     > 0.f ? 1.f : 0.f) * exp2(-abs(luminance(previous_color     - neighborhood_average)) / history_tolerance);
+#else
         float  previous_hit_weight  = (previous_hit_count > 0.f ? 1.f : 0.f) * saturate(exp2(luminance_diff_scale * luminance(previous_hit_color - neighborhood_average)));
         float  previous_weight      = (previous_count     > 0.f ? 1.f : 0.f) * saturate(exp2(luminance_diff_scale * luminance(previous_color     - neighborhood_average)));
+#endif
         float  dual_weight          = max(previous_hit_weight + previous_weight, 1e-7f);
         float3 dual_color           = (previous_hit_weight * clamp(previous_hit_color, neighborhood_min, neighborhood_max) +
                                        previous_weight     * clamp(previous_color, neighborhood_min, neighborhood_max)) / dual_weight;
@@ -3434,7 +3657,7 @@ void ReprojectReflections(in uint2 did : SV_DispatchThreadID)
 
     float2 vignette_uv      = uv * (1.0f - uv.yx);
     float  vignette         = pow(15.0f * vignette_uv.x * vignette_uv.y, 0.25f);
-    float  max_sample_count = max(8.0f * vignette, 1.0f);
+    float  max_sample_count = max(GI1_REFL_HIST * vignette, 1.0f);
 
     if (lighting.w > max_sample_count)  // evict old samples from the history
     {
@@ -3802,8 +4025,8 @@ void ResolveReflections_AtrousRatioEstimator_Last(in uint2 did : SV_DispatchThre
     float3 reflection_average = reflection.xyz;
     float3 reflection_std     = sqrt(max(abs(reflection_average_squared - reflection_average * reflection_average), 0));
 
-    reflection.xyz /= max(1.0f - reflection.xyz, 1e-3f);
-    reflection_std /= max(1.0f - reflection_std, 1e-3f);
+    reflection.xyz = GlossyExpand(reflection.xyz);
+    reflection_std = GlossyExpand(reflection_std);
 
     g_GlossyReflections_ReflectionsBuffer[full_pos] = reflection;
     g_GlossyReflections_StandardDevBuffer[full_pos] = float4(reflection_std, 1.f);
@@ -3978,7 +4201,7 @@ void NoDenoiserReflections(in uint2 did : SV_DispatchThreadID)
     float4 light_direction_and_pdf   = g_GlossyReflections_DirectionBuffer[half_pos];
     float  specular_pdf              = light_direction_and_pdf.w;
 
-    radiance                    /= max(1.0f - radiance, 1e-3f);
+    radiance                    = GlossyExpand(radiance);
 #if 0
     // BE CAREFUL: this is needed to mimic denoiser but noise is so strong (fireflies being visible over diffuse for matte surfaces),
     //             temporal feedback just bring fireflies it into global illumination and everything is white
@@ -4266,4 +4489,8 @@ void FormatBucketOverflow(in uint did : SV_DispatchThreadID)
     g_HashGridCache_DebugStatsBuffer[stats_cursor + bucket_overflow] = float(g_HashGridCache_DebugStatsBucketOverflowBuffer[bucket_overflow]);
 }
 #endif // DEBUG_HASH_STATS
+#endif
+
+#ifdef GI1_REBLUR_REFLECTIONS
+#include "reblur_reflections.hlsl"
 #endif

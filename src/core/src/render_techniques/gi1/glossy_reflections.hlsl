@@ -143,6 +143,10 @@ int  GlossyReflections_FullToHalfRadius(in int full_radius)
 //
 bool GlossyReflections_QueueSample(in int2 full_pos)
 {
+#ifdef GI1_REBLUR_REFLECTIONS
+    // ReBLUR's checkerboard at full res: rays on the white squares, alternating each frame.
+    return ((full_pos.x + full_pos.y + g_FrameIndex) & 1) != 0;
+#endif
     return g_GlossyReflectionsConstants.half_res ? all(GlossyReflections_HalfToFullRes(full_pos >> 1) == full_pos) : true;
 }
 

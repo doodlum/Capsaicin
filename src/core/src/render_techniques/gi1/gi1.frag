@@ -27,6 +27,7 @@ float2 g_NearFar;
 uint g_FrameIndex;
 uint2 g_BufferDimensions;
 uint g_DisableAlbedoTextures;
+uint g_DiffuseCompensationFix;
 
 Texture2D g_DepthBuffer;
 Texture2D g_ShadingNormalBuffer;
@@ -133,6 +134,11 @@ PS_OUTPUT ResolveGI1(in float4 pos : SV_Position)
     float3 specular_dominant_direction = calculateGGXSpecularDirection(normal, view_direction, sqrt(materialBRDF.roughnessAlpha));
     float3 specular_dominant_half_vector = normalize(view_direction + specular_dominant_direction);
     float dotHV = saturate(dot(view_direction, specular_dominant_half_vector));
+    // The diffuse lobe gathers light from the whole hemisphere, so its Fresnel loss is the average over
+    // light directions. Upstream used the specular-dominant half-vector, which at grazing views is
+    // nearly the normal and dimmed diffuse by up to 20x (glossy floors read half as bright as the path
+    // tracer). The half-vector between view and normal matches the cosine-weighted average within 4%.
+    if (g_DiffuseCompensationFix != 0) dotHV = sqrt(0.5f + 0.5f * dotNV);
     float3 diffuse_compensation = diffuseCompensation(materialBRDF.F0, dotHV);
 
     // diffuse term

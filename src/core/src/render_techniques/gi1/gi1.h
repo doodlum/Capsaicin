@@ -86,6 +86,22 @@ public:
         float    gi1_glossy_reflections_mark_fireflies_full_high_threshold = 1.0F;
         uint32_t gi1_glossy_reflections_cleanup_fireflies_half_radius      = 2;
         uint32_t gi1_glossy_reflections_cleanup_fireflies_full_radius      = 1;
+        float    gi1_glossy_reflections_compress = 1.0F; // k in x / (1 + k x) while denoising; 1 = upstream
+        bool     gi1_glossy_reflections_mirror_below = true; // reflect sampled directions that go under the surface
+        bool     gi1_glossy_reflections_stable_history = true; // temporal pass keeps history through noise (no flicker)
+        bool     gi1_diffuse_compensation_fix = true; // diffuse Fresnel loss averaged over light directions
+        bool     gi1_hash_grid_cache_normal_key = true; // cells keyed by surface normal, not ray direction
+        bool     gi1_hash_grid_cache_keep_unsampled = true; // cells without new samples keep their value, not fade
+        float    gi1_hash_grid_cache_bounce_standin = 0.5F; // cells second hits reach borrow this much of the origin cell's bounces
+
+        // The alternative to GI-1's reflection denoiser: reflection rays on a full-res checkerboard
+        // (half the pixels each frame) that march the depth buffer first, as Assassin's Creed Shadows
+        // does, then NVIDIA ReBLUR (gi_nrd.cpp) at full res in place of all of GI-1's reflection
+        // filters. Screen hits take last frame's lit image; the rest continue as world rays from their
+        // last visible position. Needs NRD at build time (GI1_NRD_SDK).
+        bool     gi1_reflection_reblur  = true;
+        bool     gi1_nrd_performance    = true;  // NRD built with REBLUR_PERFORMANCE_MODE (NRD_perf.dll)
+        bool     gi1_nrd_adaptive       = true;  // accumulate 0.33 s of frames, as NVIDIA's sample does
     };
 
     /**
@@ -468,5 +484,13 @@ protected:
     // GI denoiser kernels:
     GfxKernel reproject_gi_kernel_;
     GfxKernel filter_gi_kernel_;
+
+
+    // NVIDIA ReBLUR for the reflections (gi_nrd.cpp, reblur_reflections.hlsl).
+    struct NrdState;
+    NrdState *nrd_reflections_ = nullptr;
+    GfxKernel reblur_kernels_[2];
+    bool      renderReblurReflections(CapsaicinInternal &capsaicin, bool reset) noexcept;
+    void      releaseNrd() noexcept;
 };
 } // namespace Capsaicin

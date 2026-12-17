@@ -183,6 +183,22 @@ add_custom_command(TARGET capsaicin POST_BUILD
     COMMAND_EXPAND_LISTS
 )
 
+# NVIDIA NRD 4.18.1 (optional, built separately as a static DXIL library in the original tree):
+# ReBLUR for GI-1's traced reflections.
+set(GI1_NRD_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/NRD" CACHE PATH "NRD 4.18.1 source")
+set(GI1_NRD_BUILD "${CMAKE_CURRENT_SOURCE_DIR}/../../../Capsaicin/out/nrd" CACHE PATH "Static DXIL NRD build")
+if(EXISTS "${GI1_NRD_BUILD}/bin/Release/NRD.lib" AND EXISTS "${GI1_NRD_ROOT}/Include/NRD.h")
+    target_compile_definitions(capsaicin PRIVATE GI1_NRD_SDK)
+    set_source_files_properties(src/render_techniques/gi1/gi_nrd.cpp PROPERTIES INCLUDE_DIRECTORIES "${GI1_NRD_ROOT}/Include")
+    target_link_libraries(capsaicin PRIVATE "${GI1_NRD_BUILD}/bin/Release/NRD.lib"
+        "${GI1_NRD_BUILD}/_deps/shadermake-build/build/Release/ShaderMakeBlob.lib" d3d12)
+    set(GI1_NRD_PERF_DLL "${GI1_NRD_BUILD}/../nrd_perf/NRD_perf.dll")
+    if(EXISTS "${GI1_NRD_PERF_DLL}")
+        add_custom_command(TARGET capsaicin POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${GI1_NRD_PERF_DLL}" "$<TARGET_FILE_DIR:capsaicin>")
+    endif()
+endif()
+
 set_target_properties(capsaicin PROPERTIES PUBLIC_HEADER "include/capsaicin.h;${CMAKE_BINARY_DIR}/src/core/version.h;${CMAKE_BINARY_DIR}/src/core/capsaicin_export.h")
 
 # Install the library, headers and runtime components
