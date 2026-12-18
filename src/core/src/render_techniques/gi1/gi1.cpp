@@ -29,6 +29,8 @@ THE SOFTWARE.
 #include "components/prefilter_ibl/prefilter_ibl.h"
 #include "components/random_number_generator/random_number_generator.h"
 
+#include "physx_tree.inl"
+
 namespace Capsaicin
 {
 static auto *const kPopulateScreenProbesRaygenShaderName     = "PopulateScreenProbesRaygen";
@@ -438,9 +440,11 @@ GI1::HashGridCache::~HashGridCache()
 void GI1::HashGridCache::ensureMemoryIsAllocated(
     RenderOptions const &options, std::string_view const &debug_view)
 {
-    uint32_t const max_ray_count        = self.screen_probes_.max_ray_count;
-    uint32_t const num_buckets          = 1U << options.gi1_hash_grid_cache_num_buckets;
-    uint32_t const num_tiles_per_bucket = 1U << options.gi1_hash_grid_cache_num_tiles_per_bucket;
+    // Keep valid descriptors for the shared counter reset without reserving
+    // a second full-size radiance cache when SHaRC owns the probe results.
+    uint32_t const max_ray_count        = options.gi1_sharc ? 1u : self.screen_probes_.max_ray_count;
+    uint32_t const num_buckets          = options.gi1_sharc ? 1u : 1U << options.gi1_hash_grid_cache_num_buckets;
+    uint32_t const num_tiles_per_bucket = options.gi1_sharc ? 1u : 1U << options.gi1_hash_grid_cache_num_tiles_per_bucket;
     uint32_t const size_tile_mip0       = options.gi1_hash_grid_cache_tile_cell_ratio;
     uint32_t const size_tile_mip1       = size_tile_mip0 >> 1;
     uint32_t const size_tile_mip2       = size_tile_mip1 >> 1;
@@ -1245,6 +1249,92 @@ RenderOptionList GI1::getRenderOptions() noexcept
 {
     RenderOptionList newOptions;
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_use_dxr10, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_screen_cascades, options_));
+#ifdef GI1_BRIXELIZER_SDK
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_brixelizer, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_brix_mode, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_brix_accel, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_brix_bias, options_));
+#endif
+#ifdef GI1_SW
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_software_trace, options_));
+#ifdef GI1_HAS_TINYBVH
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_tinybvh, options_));
+#endif
+#endif
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hh1_rays_per_8, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hh1_spacing_cm, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hh1_stride, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hh1_reflections, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sdfgi_occlusion, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_godot45, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_cascades, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_cell, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_rays, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_converge, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_occlusion, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_bounce, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_light_frames, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_sun, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_debug, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_drift, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sdfgi_legacy, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sdfgi, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sdf_trace, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hddagi, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hdda_cell, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hdda_debug, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_hh1, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_rc, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sparse_rc, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sharc, options_));
+#ifdef GI1_NRD_SDK
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_nrd, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_nrd_performance, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_nrd_adaptive, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_nrd_half, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_nrd_split, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sharc_hits, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_cortao_bent, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_cortao_probe_ao, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sun, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_probe_rays, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_probe_cascades, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_probe_cell, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_probe_bias, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_probe_history, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sharc_scale, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_nrd_cache, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_screen_probes, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_ours, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_quality, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_cortao, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_cortao_radius, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_cortao_samples, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_reflection_reblur, options_));
+#endif
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_sharc_rate, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_gather, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_stride, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_spacing, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_stabilize, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_cm1, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_cm1_mode, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_specular, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_mirror, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_budget, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_split_adaptive, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hybrid_reflections, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hybrid_cones, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hybrid_thickness, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_hybrid_debug, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_rc_fallback, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_rc_fast, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_rc_share, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_rc_stride, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_rc_threshold, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_rc_fraction, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_rc_thickness, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_use_resampling, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_use_direct_lighting, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_use_temporal_feedback, options_));
@@ -1293,12 +1383,183 @@ GI1::RenderOptions GI1::convertOptions(RenderOptionList const &options) noexcept
     RenderOptions newOptions;
 
     RENDER_OPTION_GET(gi1_use_dxr10, newOptions, options)
+    RENDER_OPTION_GET(gi1_screen_cascades, newOptions, options)
+#ifdef GI1_SW
+    RENDER_OPTION_GET(gi1_software_trace, newOptions, options)
+#ifdef GI1_HAS_TINYBVH
+    RENDER_OPTION_GET(gi1_tinybvh, newOptions, options)
+#ifndef GI1_PHYSX
+    newOptions.gi1_tinybvh |= newOptions.gi1_software_trace;
+#endif
+    newOptions.gi1_software_trace |= newOptions.gi1_tinybvh;
+#endif
+    if (newOptions.gi1_software_trace)
+    {
+        newOptions.gi1_use_dxr10 = false;
+        newOptions.gi1_screen_cascades = false;
+    }
+#endif
+#ifdef GI1_BRIXELIZER_SDK
+    RENDER_OPTION_GET(gi1_brixelizer, newOptions, options)
+    RENDER_OPTION_GET(gi1_brix_mode, newOptions, options)
+#ifdef GI1_HAS_TINYBVH
+    constexpr uint32_t maxBrixMode = 3;
+#else
+    constexpr uint32_t maxBrixMode = 2;
+#endif
+    if (newOptions.gi1_brix_mode > maxBrixMode) newOptions.gi1_brix_mode = 0;
+    RENDER_OPTION_GET(gi1_brix_accel, newOptions, options)
+    if (!newOptions.gi1_brixelizer || newOptions.gi1_brix_mode != 0 || newOptions.gi1_brix_accel > 5)
+        newOptions.gi1_brix_accel = 0;
+    RENDER_OPTION_GET(gi1_brix_bias, newOptions, options)
+    if (newOptions.gi1_brixelizer)
+    {
+        newOptions.gi1_software_trace = true;
+        newOptions.gi1_tinybvh = newOptions.gi1_brix_mode == 3;
+        newOptions.gi1_use_dxr10 = newOptions.gi1_screen_cascades = false;
+    }
+#endif
+    RENDER_OPTION_GET(gi1_sdf_trace, newOptions, options)
+    if (newOptions.gi1_sdf_trace)
+    {
+        // Software rays through the SDFGI distance field, which the GPU builds itself.
+        newOptions.gi1_software_trace = true;
+        newOptions.gi1_brixelizer = false;
+        // The field alone: TinyBVH's exact finish at thin geometry and in corners cost too much.
+        // Thin triangles then stay solid in the field, which blocks too much light but leaks none.
+        newOptions.gi1_tinybvh = false;
+        newOptions.gi1_use_dxr10 = newOptions.gi1_screen_cascades = false;
+    }
+    RENDER_OPTION_GET(gi1_split_rc, newOptions, options)
+    RENDER_OPTION_GET(gi1_sparse_rc, newOptions, options)
+    RENDER_OPTION_GET(gi1_split_gather, newOptions, options)
+    RENDER_OPTION_GET(gi1_split_stride, newOptions, options)
+    newOptions.gi1_split_stride = std::clamp(newOptions.gi1_split_stride, 1u, 4u);
+    RENDER_OPTION_GET(gi1_split_spacing, newOptions, options)
+    RENDER_OPTION_GET(gi1_split_hh1, newOptions, options)
+    RENDER_OPTION_GET(gi1_hddagi, newOptions, options)
+    RENDER_OPTION_GET(gi1_sdfgi, newOptions, options)
+    RENDER_OPTION_GET(gi1_sdfgi_legacy, newOptions, options)
+    RENDER_OPTION_GET(gi1_sdfgi_occlusion, newOptions, options)
+    RENDER_OPTION_GET(gi1_godot45, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_cascades, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_cell, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_rays, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_converge, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_occlusion, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_bounce, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_light_frames, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_sun, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_debug, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_drift, newOptions, options)
+    // The faithful port takes the standalone SDFGI mode's place.
+    if (newOptions.gi1_godot45) newOptions.gi1_sdfgi = true;
+    newOptions.gi1_sdfgi |= newOptions.gi1_sdfgi_legacy;
+    if (newOptions.gi1_screen_cascades) newOptions.gi1_sdfgi = false;
+    // SDFGI shares the voxel capture and material resolve infrastructure.
+    newOptions.gi1_hddagi |= newOptions.gi1_sdfgi;
+    RENDER_OPTION_GET(gi1_hdda_cell, newOptions, options)
+    RENDER_OPTION_GET(gi1_hdda_debug, newOptions, options)
+    newOptions.gi1_hdda_cell = std::clamp(newOptions.gi1_hdda_cell, 0.05F, 0.5F);
+    if (newOptions.gi1_screen_cascades) newOptions.gi1_hddagi = false;
+    if (newOptions.gi1_hddagi)
+    {
+        // Share the custom GI resolve path, bypass the Split RC passes.
+        newOptions.gi1_split_rc = true;
+        newOptions.gi1_split_hh1 = newOptions.gi1_sparse_rc = newOptions.gi1_split_gather = false;
+        newOptions.gi1_brixelizer = newOptions.gi1_tinybvh = newOptions.gi1_software_trace = false;
+        newOptions.gi1_sdf_trace = false;
+    }
+    if (newOptions.gi1_screen_cascades) newOptions.gi1_split_hh1 = false;
+    RENDER_OPTION_GET(gi1_hh1_stride, newOptions, options)
+    RENDER_OPTION_GET(gi1_hh1_rays_per_8, newOptions, options)
+    RENDER_OPTION_GET(gi1_hh1_spacing_cm, newOptions, options)
+    RENDER_OPTION_GET(gi1_hh1_reflections, newOptions, options)
+    if (!newOptions.gi1_split_hh1) newOptions.gi1_hh1_reflections = false;
+    if (newOptions.gi1_split_hh1)
+    {
+        newOptions.gi1_split_rc = true;
+        newOptions.gi1_sparse_rc = newOptions.gi1_split_gather = false;
+        newOptions.gi1_split_stride = std::clamp(newOptions.gi1_hh1_stride, 2u, 6u);
+        newOptions.gi1_split_spacing = 0.06F * newOptions.gi1_split_stride;
+        if (newOptions.gi1_split_stride == 2)
+        {
+            newOptions.gi1_split_spacing = 0.01F * std::clamp(newOptions.gi1_hh1_spacing_cm, 10u, 12u);
+            newOptions.gi1_hh1_rays_per_8 = std::clamp(newOptions.gi1_hh1_rays_per_8, 2u, 8u);
+        }
+    }
+    if (newOptions.gi1_screen_cascades) newOptions.gi1_split_rc = newOptions.gi1_sparse_rc = false;
+    if (newOptions.gi1_sparse_rc)
+    {
+        // Share the world grid and native gather with Split RC.
+        newOptions.gi1_split_rc = true;
+        newOptions.gi1_split_gather = false;
+        newOptions.gi1_split_spacing = 0.06F;
+        newOptions.gi1_split_stride = 1;
+    }
+    RENDER_OPTION_GET(gi1_split_stabilize, newOptions, options)
+    RENDER_OPTION_GET(gi1_split_cm1, newOptions, options)
+    RENDER_OPTION_GET(gi1_split_cm1_mode, newOptions, options)
+    RENDER_OPTION_GET(gi1_split_specular, newOptions, options)
+    RENDER_OPTION_GET(gi1_split_budget, newOptions, options)
+    RENDER_OPTION_GET(gi1_split_adaptive, newOptions, options)
+    newOptions.gi1_split_cm1 = std::clamp(newOptions.gi1_split_cm1, 0.0F, 4.0F);
+    newOptions.gi1_split_cm1_mode = std::clamp(newOptions.gi1_split_cm1_mode, 1u, 2u);
+    newOptions.gi1_split_budget = std::min(newOptions.gi1_split_budget, 4096u);
+    // The paper's extensions apply to the native Split RC path only.
+    if (!newOptions.gi1_split_rc || newOptions.gi1_hddagi || newOptions.gi1_split_hh1 ||
+        newOptions.gi1_sparse_rc || newOptions.gi1_split_gather)
+    {
+        newOptions.gi1_split_cm1 = 0.0F;
+        newOptions.gi1_split_specular = newOptions.gi1_split_adaptive = false;
+        newOptions.gi1_split_budget = 0;
+    }
+    if (newOptions.gi1_disable_specular_materials) newOptions.gi1_split_specular = false;
+    RENDER_OPTION_GET(gi1_hybrid_reflections, newOptions, options)
+    RENDER_OPTION_GET(gi1_hybrid_thickness, newOptions, options)
+    RENDER_OPTION_GET(gi1_hybrid_debug, newOptions, options)
+    newOptions.gi1_hybrid_thickness = std::clamp(newOptions.gi1_hybrid_thickness, 0.001F, 0.5F);
+    if (newOptions.gi1_split_rc) newOptions.gi1_use_dxr10 = false;
+    else newOptions.gi1_split_gather = false;
+    newOptions.gi1_split_spacing = std::clamp(newOptions.gi1_split_spacing, 0.01F, 10.0F);
+    RENDER_OPTION_GET(gi1_rc_fallback, newOptions, options)
+    RENDER_OPTION_GET(gi1_rc_fast, newOptions, options)
+    RENDER_OPTION_GET(gi1_rc_share, newOptions, options)
+    if (!newOptions.gi1_screen_cascades) newOptions.gi1_rc_share = false;
+    RENDER_OPTION_GET(gi1_rc_stride, newOptions, options)
+    if (!newOptions.gi1_screen_cascades) newOptions.gi1_rc_stride = 4;
+    if (newOptions.gi1_rc_stride != 4 && newOptions.gi1_rc_stride != 8 && newOptions.gi1_rc_stride != 16)
+        newOptions.gi1_rc_stride = newOptions.gi1_rc_fast ? 8 : 4;
+    newOptions.gi1_rc_fast = newOptions.gi1_rc_stride > 4;
+    RENDER_OPTION_GET(gi1_rc_threshold, newOptions, options)
+    RENDER_OPTION_GET(gi1_rc_fraction, newOptions, options)
+    if (!newOptions.gi1_screen_cascades || newOptions.gi1_rc_fallback > 3)
+        newOptions.gi1_rc_fallback = 0;
+    switch (newOptions.gi1_rc_fallback)
+    {
+#ifdef GI1_BRIXELIZER_SDK
+    case 2:
+        newOptions.gi1_software_trace = newOptions.gi1_brixelizer = true;
+        newOptions.gi1_brix_mode = 0;
+        newOptions.gi1_brix_accel = 2;
+        break;
+#endif
+#ifdef GI1_HAS_TINYBVH
+    case 3: newOptions.gi1_software_trace = newOptions.gi1_tinybvh = true; break;
+#endif
+    case 1: break;
+    default: newOptions.gi1_rc_fallback = 0; break;
+    }
+    if (newOptions.gi1_rc_fallback) newOptions.gi1_use_dxr10 = false;
+    RENDER_OPTION_GET(gi1_rc_thickness, newOptions, options)
     RENDER_OPTION_GET(gi1_use_resampling, newOptions, options)
+    if (newOptions.gi1_sparse_rc) newOptions.gi1_use_resampling = false;
     newOptions.gi1_disable_alpha_testing = *std::get_if<bool>(
         &options.at("visibility_buffer_disable_alpha_testing")); // Map the option from visibility buffer
     RENDER_OPTION_GET(gi1_use_direct_lighting, newOptions, options)
     RENDER_OPTION_GET(gi1_use_temporal_feedback, newOptions, options)
     RENDER_OPTION_GET(gi1_use_multibounce, newOptions, options)
+    if (newOptions.gi1_sparse_rc) newOptions.gi1_use_multibounce = false;
     RENDER_OPTION_GET(gi1_disable_albedo_textures, newOptions, options)
     RENDER_OPTION_GET(gi1_disable_specular_materials, newOptions, options)
     RENDER_OPTION_GET(gi1_hash_grid_cache_cell_size, newOptions, options)
@@ -1313,10 +1574,78 @@ GI1::RenderOptions GI1::convertOptions(RenderOptionList const &options) noexcept
     RENDER_OPTION_GET(gi1_hash_grid_cache_debug_propagate, newOptions, options)
     RENDER_OPTION_GET(gi1_hash_grid_cache_debug_max_cell_decay, newOptions, options)
     RENDER_OPTION_GET(gi1_hash_grid_cache_debug_stats, newOptions, options)
+#if __has_include("../../../../../third_party/sharc/include/SharcCommon.h")
+    RENDER_OPTION_GET(gi1_sharc, newOptions, options)
+#ifdef GI1_NRD_SDK
+    RENDER_OPTION_GET(gi1_nrd, newOptions, options)
+    RENDER_OPTION_GET(gi1_nrd_performance, newOptions, options)
+    RENDER_OPTION_GET(gi1_nrd_adaptive, newOptions, options)
+    RENDER_OPTION_GET(gi1_nrd_half, newOptions, options)
+    RENDER_OPTION_GET(gi1_nrd_split, newOptions, options)
+    RENDER_OPTION_GET(gi1_sharc_hits, newOptions, options)
+    RENDER_OPTION_GET(gi1_cortao_bent, newOptions, options)
+    RENDER_OPTION_GET(gi1_cortao_probe_ao, newOptions, options)
+    RENDER_OPTION_GET(gi1_sun, newOptions, options)
+    RENDER_OPTION_GET(gi1_probe_rays, newOptions, options)
+    RENDER_OPTION_GET(gi1_probe_cascades, newOptions, options)
+    RENDER_OPTION_GET(gi1_probe_cell, newOptions, options)
+    RENDER_OPTION_GET(gi1_probe_bias, newOptions, options)
+    RENDER_OPTION_GET(gi1_probe_history, newOptions, options)
+    RENDER_OPTION_GET(gi1_sharc_scale, newOptions, options)
+    RENDER_OPTION_GET(gi1_nrd_cache, newOptions, options)
+    RENDER_OPTION_GET(gi1_screen_probes, newOptions, options)
+    RENDER_OPTION_GET(gi1_split_ours, newOptions, options)
+    if (newOptions.gi1_split_ours)
+    {
+        // Split RC in our pipeline: its own rays and merge, our bounce at their hits.
+        newOptions.gi1_screen_probes = false;
+        newOptions.gi1_split_rc = true;
+        for (bool *off : {&newOptions.gi1_split_hh1, &newOptions.gi1_hddagi, &newOptions.gi1_sdfgi,
+                 &newOptions.gi1_sdfgi_legacy, &newOptions.gi1_screen_cascades})
+            *off = false;
+    }
+    RENDER_OPTION_GET(gi1_quality, newOptions, options)
+    RENDER_OPTION_GET(gi1_cortao, newOptions, options)
+    RENDER_OPTION_GET(gi1_cortao_radius, newOptions, options)
+    RENDER_OPTION_GET(gi1_cortao_samples, newOptions, options)
+    if (newOptions.gi1_split_rc || newOptions.gi1_screen_cascades || newOptions.gi1_nrd > 3)
+        newOptions.gi1_nrd = 0;
+    if (newOptions.gi1_nrd) newOptions.gi1_sharc = true;
+#endif
+    // GI-1's screen probes in our pipeline trace with SHaRC's tracer, whose hits read our bounce.
+    if (newOptions.gi1_screen_probes)
+    {
+        newOptions.gi1_nrd = 0;
+        newOptions.gi1_split_rc = false;
+        newOptions.gi1_screen_cascades = false;
+        newOptions.gi1_rc_fallback = false;
+        newOptions.gi1_sharc = true;
+    }
+    RENDER_OPTION_GET(gi1_sharc_rate, newOptions, options)
+    newOptions.gi1_sharc_rate = std::clamp(newOptions.gi1_sharc_rate, 1u, 16u);
+    if (newOptions.gi1_split_rc || (newOptions.gi1_screen_cascades && !newOptions.gi1_rc_fallback))
+        newOptions.gi1_sharc = false;
+    if (newOptions.gi1_sharc)
+    {
+        newOptions.gi1_use_dxr10 = false;
+        newOptions.gi1_use_resampling = false;
+        newOptions.gi1_hash_grid_cache_debug_stats = false;
+    }
+#endif
     RENDER_OPTION_GET(gi1_hash_grid_cache_debug_max_bucket_overflow, newOptions, options)
     RENDER_OPTION_GET(gi1_reservoir_cache_cell_size, newOptions, options)
     RENDER_OPTION_GET(gi1_glossy_reflections_halfres, newOptions, options)
     RENDER_OPTION_GET(gi1_glossy_reflections_denoiser_mode, newOptions, options)
+#ifdef GI1_NRD_SDK
+    RENDER_OPTION_GET(gi1_reflection_reblur, newOptions, options)
+    if (newOptions.gi1_reflection_reblur > 2 || newOptions.gi1_nrd) newOptions.gi1_reflection_reblur = 0;
+    if (newOptions.gi1_reflection_reblur)
+    {
+        // ReBLUR replaces the built-in filters and does its own checkerboard reconstruction.
+        newOptions.gi1_glossy_reflections_denoiser_mode = 2;
+        newOptions.gi1_glossy_reflections_halfres       = false;
+    }
+#endif
     RENDER_OPTION_GET(gi1_glossy_reflections_low_roughness_threshold, newOptions, options)
     RENDER_OPTION_GET(gi1_glossy_reflections_high_roughness_threshold, newOptions, options)
     RENDER_OPTION_GET(gi1_glossy_reflections_cleanup_fireflies, newOptions, options)
@@ -1331,6 +1660,24 @@ GI1::RenderOptions GI1::convertOptions(RenderOptionList const &options) noexcept
     RENDER_OPTION_GET(gi1_glossy_reflections_mark_fireflies_full_high_threshold, newOptions, options)
     RENDER_OPTION_GET(gi1_glossy_reflections_cleanup_fireflies_half_radius, newOptions, options)
     RENDER_OPTION_GET(gi1_glossy_reflections_cleanup_fireflies_full_radius, newOptions, options)
+    RENDER_OPTION_GET(gi1_mirror, newOptions, options)
+    bool const cascades = newOptions.gi1_split_rc && !newOptions.gi1_hddagi && !newOptions.gi1_split_hh1 &&
+        !newOptions.gi1_sparse_rc && !newOptions.gi1_split_gather;
+    if (!cascades || newOptions.gi1_disable_specular_materials || newOptions.gi1_mirror > 3) newOptions.gi1_mirror = 0;
+    if (newOptions.gi1_mirror == 3) newOptions.gi1_hybrid_reflections = true;
+    RENDER_OPTION_GET(gi1_hybrid_cones, newOptions, options)
+    if (newOptions.gi1_mirror) newOptions.gi1_hybrid_cones = newOptions.gi1_mirror == 3;
+    if (!cascades || newOptions.gi1_disable_specular_materials || !newOptions.gi1_hybrid_reflections)
+        newOptions.gi1_hybrid_cones = false;
+    if (newOptions.gi1_hybrid_cones) newOptions.gi1_split_specular = true;
+    if (newOptions.gi1_mirror)
+    {
+        // One exact direction per pixel has no noise, and the denoisers would blur by the real roughness.
+        newOptions.gi1_glossy_reflections_cleanup_fireflies = false;
+        newOptions.gi1_reflection_reblur                = 0;
+        newOptions.gi1_glossy_reflections_denoiser_mode = 2;
+        newOptions.gi1_glossy_reflections_halfres       = false;
+    }
     return newOptions;
 }
 
@@ -1360,6 +1707,15 @@ SharedTextureList GI1::getSharedTextures() const noexcept
         .access               = SharedTexture::Access::Write,
         .flags                = SharedTexture::Flags::None,
         .format               = DXGI_FORMAT_R16G16B16A16_FLOAT});
+    // Debug views: GI-1's indirect diffuse irradiance, and CORTAO's occlusion.
+    textures.push_back({.name = "IndirectDiffuse",
+        .access               = SharedTexture::Access::Write,
+        .flags                = SharedTexture::Flags::None,
+        .format               = DXGI_FORMAT_R16G16B16A16_FLOAT});
+    textures.push_back({.name = "AmbientOcclusion",
+        .access               = SharedTexture::Access::Write,
+        .flags                = SharedTexture::Flags::None,
+        .format               = DXGI_FORMAT_R16G16B16A16_FLOAT});
     textures.push_back({.name = "Reflection",
         .access               = SharedTexture::Access::Write,
         .flags                = SharedTexture::Flags::None,
@@ -1368,6 +1724,7 @@ SharedTextureList GI1::getSharedTextures() const noexcept
     textures.push_back({.name = "VisibilityDepth", .backup_name = "PrevVisibilityDepth"});
     textures.push_back({.name = "GeometryNormal", .backup_name = "PrevGeometryNormal"});
     textures.push_back({.name = "ShadingNormal", .backup_name = "PrevShadingNormal"});
+    textures.push_back({.name = "VertexNormal"});
     textures.push_back({.name = "Velocity"});
     textures.push_back({.name = "Gradients"});
     textures.push_back({.name = "Roughness", .backup_name = "PrevRoughness"});
@@ -1429,6 +1786,93 @@ bool GI1::init(CapsaicinInternal const &capsaicin) noexcept
     {
         base_defines.push_back("USE_MULTI_BOUNCE");
     }
+    if (options_.gi1_sharc)
+    {
+        base_defines.push_back("GI1_SHARC");
+        if (options_.gi1_nrd) base_defines.push_back("GI1_NRD");
+        if (options_.gi1_nrd == 2) base_defines.push_back("GI1_NRD_FULL");
+        if (options_.gi1_nrd == 3) base_defines.push_back("GI1_NRD_PROBABILISTIC");
+        if (options_.gi1_nrd_half)
+        {
+            base_defines.push_back("GI1_NRD_HALF");
+            if (nrdSplit()) base_defines.push_back("GI1_NRD_SPLIT");
+        }
+        if (probesCache()) base_defines.push_back("GI1_NRD_PROBES");
+        if (sharcHits()) base_defines.push_back("GI1_SHARC_HITS");
+        if (probesCache() && options_.gi1_sun) base_defines.push_back("GI1_SUN");
+        if (oursHits() && options_.gi1_nrd_cache == 1)
+        {
+            base_defines.push_back("GI1_NRD_GODOT");
+            if (options_.gi1_sdfgi_occlusion) base_defines.push_back("GODOT_OCCLUSION");
+        }
+        if (GetEnvironmentVariableA("GI1_VALIDATE_SHARC", nullptr, 0)) base_defines.push_back("SHARC_STATS");
+    }
+    if (options_.gi1_screen_probes) base_defines.push_back("GI1_SCREEN_OURS");
+    if (options_.gi1_split_ours)
+    {
+        base_defines.push_back("GI1_SPLIT_OURS");
+        if (splitSharc()) base_defines.push_back("GI1_SPLIT_SHARC");
+        if (probesCache()) base_defines.push_back("GI1_NRD_PROBES");
+        if (probesCache() && options_.gi1_sun) base_defines.push_back("GI1_SUN");
+    }
+    if (options_.gi1_split_gather) base_defines.push_back("SPLIT_GI1_GATHER");
+    if (options_.gi1_split_rc)
+    {
+        base_defines.push_back("GI1_SPLIT_RC");
+        if (options_.gi1_sdfgi && !options_.gi1_sdfgi_legacy)
+        {
+            base_defines.push_back("GODOT_SDFGI");
+            if (options_.gi1_sdfgi_occlusion) base_defines.push_back("GODOT_OCCLUSION");
+        }
+        if (options_.gi1_sdfgi) base_defines.push_back("GI1_SDFGI");
+        if (options_.gi1_hddagi) base_defines.push_back("GI1_HDDA");
+        if (options_.gi1_hh1_reflections) base_defines.push_back("HH_NATIVE_GLOSSY");
+        if (options_.gi1_split_hh1) base_defines.push_back("SPLIT_HH1");
+        if (options_.gi1_sparse_rc) base_defines.push_back("GI1_SPARSE_RC");
+        if (options_.gi1_split_stride > 1) base_defines.push_back("SPLIT_INTERLEAVED");
+        if (options_.gi1_split_stabilize) base_defines.push_back("SPLIT_STABILIZE");
+        if (options_.gi1_split_cm1 > 0.0F)
+        {
+            base_defines.push_back("SPLIT_CM1");
+            if (options_.gi1_split_cm1_mode == 2) base_defines.push_back("SPLIT_CM1_DIRECTIONAL");
+        }
+        if (options_.gi1_split_specular || (options_.gi1_mirror & 1)) base_defines.push_back("SPLIT_SPECULAR");
+        if (options_.gi1_hybrid_cones) base_defines.push_back("SPLIT_CONE_FALLBACK");
+        if (options_.gi1_mirror & 1) base_defines.push_back("SPLIT_MIRROR_CONES");
+        if (options_.gi1_mirror & 2) base_defines.push_back("SPLIT_MIRROR_RAYS");
+        if (options_.gi1_split_budget) base_defines.push_back("SPLIT_BUDGET");
+        if (options_.gi1_split_adaptive) base_defines.push_back("SPLIT_ADAPTIVE");
+    }
+    // The screen tracer shares helpers with the inline ray tracing path.
+    if (options_.gi1_hybrid_reflections && !options_.gi1_use_dxr10)
+        base_defines.push_back("GI1_HYBRID_SSR");
+    if (options_.gi1_reflection_reblur) base_defines.push_back("GI1_REBLUR_REFLECTIONS");
+    if (options_.gi1_reflection_reblur == 1) base_defines.push_back("GI1_REBLUR_CHECKER");
+    if (options_.gi1_rc_fallback) base_defines.push_back("RC_FALLBACK");
+    if (options_.gi1_rc_fast) base_defines.push_back("RC_FAST");
+    if (options_.gi1_rc_share) base_defines.push_back("RC_SHARE");
+    if (options_.gi1_rc_stride == 16) base_defines.push_back("RC_GRID_16");
+    if (options_.gi1_software_trace) base_defines.push_back("GI1_SOFTWARE");
+    if (options_.gi1_brixelizer)
+    {
+        base_defines.push_back("GI1_BRIXELIZER");
+        if (options_.gi1_brix_accel)
+        {
+            base_defines.push_back(options_.gi1_brix_accel == 1 ? "BRIX_TREE" : "BRIX_BOXES");
+            if (options_.gi1_brix_accel >= 3) base_defines.push_back("BRIX_MASKS");
+            if (options_.gi1_brix_accel == 4) base_defines.push_back("BRIX_MASK_REFINE");
+            if (options_.gi1_brix_accel == 5) base_defines.push_back("BRIX_OCTANTS");
+            if (GetEnvironmentVariableA("GI1_VALIDATE_BRICKS", nullptr, 0))
+                base_defines.push_back("BRIX_COMPARE");
+        }
+        if (options_.gi1_brix_mode == 1) base_defines.push_back("BRIX_REFINE");
+        if (options_.gi1_brix_mode == 2) base_defines.push_back("BRIX_TRIANGLES");
+    }
+    if (options_.gi1_tinybvh) base_defines.push_back("GI1_TINYBVH");
+    if (options_.gi1_sdf_trace) base_defines.push_back("GI1_SDF_TRACE");
+    if (options_.gi1_sdf_trace || options_.gi1_brixelizer) base_defines.push_back("GI1_SW_SURFACE");
+    if (options_.gi1_software_trace && !options_.gi1_brixelizer && !options_.gi1_sdf_trace && GetEnvironmentVariableA("GI1_VALIDATE_SW", nullptr, 0))
+        base_defines.push_back("GI1_VALIDATE_SW");
     auto const base_define_count = static_cast<uint32_t>(base_defines.size());
 
     std::vector<char const *> resampling_defines = base_defines;
@@ -1516,6 +1960,112 @@ bool GI1::init(CapsaicinInternal const &capsaicin) noexcept
         gfx_, gi1_program_, "CompactScreenProbes", base_defines.data(), base_define_count);
     patch_screen_probes_kernel_ = gfxCreateComputeKernel(
         gfx_, gi1_program_, "PatchScreenProbes", base_defines.data(), base_define_count);
+    if (godotCache())
+    {
+        // Godot SDFGI's field and probes light ReBLUR's hits; GI-1 resolves the pixels.
+        char const *passes[] = {"HDClear", "HDVoxelize", "HDOcclusion", "SDFIntegrate", "SDFFilter", "",
+            "HDLightVoxels", "SDFSeed", "SDFJump", "SDFScroll"};
+        for (uint32_t i = 0; i < 10; ++i)
+            if (i != 5)
+                hddaPass_[i] = gfxCreateComputeKernel(gfx_, gi1_program_, passes[i], base_defines.data(), base_define_count);
+    }
+    else if (options_.gi1_sdf_trace)
+    {
+        // The software tracer needs only the passes that build the field.
+        for (uint32_t i : {0u, 1u, 7u, 8u, 9u})
+        {
+            char const *passes[] = {"HDClear", "HDVoxelize", "", "", "", "", "", "SDFSeed", "SDFJump", "SDFScroll"};
+            hddaPass_[i] = gfxCreateComputeKernel(gfx_, gi1_program_, passes[i], base_defines.data(), base_define_count);
+        }
+    }
+    if (options_.gi1_hddagi && options_.gi1_godot45)
+        createGodot45Kernels(base_defines.data(), base_define_count);
+    else if (options_.gi1_hddagi)
+    {
+        bool const sdf = options_.gi1_sdfgi;
+        char const *passes[] = {"HDClear", "HDVoxelize", "HDOcclusion", sdf ? "SDFIntegrate" : "HDIntegrate",
+            sdf ? "SDFFilter" : "HDFilter", "HDResolve", "HDLightVoxels", "SDFSeed", "SDFJump", "SDFScroll"};
+        for (uint32_t i = 0; i < (sdf ? (options_.gi1_sdfgi_legacy ? 9u : 10u) : 7u); ++i)
+            hddaPass_[i] = gfxCreateComputeKernel(gfx_, gi1_program_, passes[i], base_defines.data(), base_define_count);
+    }
+    else if (options_.gi1_split_rc)
+    {
+        char const *passes[] = {"SplitAllocate", "SplitParents", "SplitCount", "SplitPropagate",
+            "SplitOffsets", "SplitTrace", "SplitMerge", "SplitIrradiance", "SplitGather", "SplitSampleProbes",
+            "SplitAllocateSecondary", "SplitKeepSecondary", "SplitTraceSecondary", "SplitClearActive",
+            "SparseAverage", "SparseTrace", "SparseReduce", "SplitHH1", "SplitUpscale",
+            "SplitCm1", "SplitPixelCount", "SplitRates", "SplitStatsUp"};
+        for (uint32_t i = 0; i < std::size(passes); ++i)
+        {
+            if (options_.gi1_sparse_rc ? ((i >= 2 && i <= 5) || (i >= 9 && i <= 13)) : (i >= 14 && i <= 16)) continue;
+            if (options_.gi1_split_hh1 ? (i >= 2 && i <= 4) : (i == 17 || i == 18)) continue;
+            if (i == 19 && options_.gi1_split_cm1 <= 0.0F) continue;
+            if ((i == 20 || i == 21) && !options_.gi1_split_budget) continue;
+            if (i == 22 && !options_.gi1_split_adaptive) continue;
+            if (i == 7 && options_.gi1_split_gather && !options_.gi1_use_multibounce) continue;
+            if (i == 8 && options_.gi1_split_gather) continue;
+            if (i == 9 && !options_.gi1_split_gather) continue;
+            if (i >= 10 && i <= 12 && !options_.gi1_use_multibounce) continue;
+            split_kernels_[i] = gfxCreateComputeKernel(gfx_, gi1_program_, passes[i], base_defines.data(), base_define_count);
+        }
+    }
+    if (options_.gi1_sharc)
+    {
+#ifdef GI1_NRD_SDK
+        if (options_.gi1_nrd) nrd_unpack_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GIUnpackNrd", base_defines.data(), base_define_count);
+#endif
+        auto updateDefines = base_defines;
+        updateDefines.push_back("GI1_SHARC_UPDATE");
+        sharc_trace_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISharcIntersect", base_defines.data(), base_define_count);
+        sharc_update_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISharcUpdate", updateDefines.data(),
+            static_cast<uint32_t>(updateDefines.size()));
+        sharc_resolve_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISharcResolve", base_defines.data(), base_define_count);
+        sharc_query_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISharcQuery", base_defines.data(), base_define_count);
+        if (probesCache())
+        {
+            // Writing SHaRC's cache needs its update build.
+            auto traceDefines = sharcHits() ? updateDefines : base_defines;
+            probe_trace_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GIProbeTrace", traceDefines.data(),
+                static_cast<uint32_t>(traceDefines.size()));
+            probe_scroll_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GIProbeScroll", base_defines.data(), base_define_count);
+            probe_blend_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GIProbeBlend", base_defines.data(), base_define_count);
+        }
+        if (probesCache() && options_.gi1_sun) gi_sun_extract_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISunExtract", base_defines.data(), base_define_count);
+        if (options_.gi1_nrd && options_.gi1_hybrid_reflections && !options_.gi1_use_dxr10)
+        {
+            sharc_screen_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISharcScreen", base_defines.data(), base_define_count);
+            sharc_args_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISharcArgs", base_defines.data(), base_define_count);
+            sharc_march_diffuse_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISharcMarchDiffuse", base_defines.data(), base_define_count);
+            acs_depth_kernel_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GIAcsDepth", base_defines.data(), base_define_count);
+            sharc_march_specular_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISharcMarchSpecular", base_defines.data(), base_define_count);
+        }
+    }
+    if (splitSharc())
+    {
+        auto updateDefines = base_defines;
+        updateDefines.push_back("GI1_SHARC_UPDATE");
+        split_sharc_update_ = gfxCreateComputeKernel(gfx_, gi1_program_, "SplitSharcUpdate", updateDefines.data(),
+            static_cast<uint32_t>(updateDefines.size()));
+        sharc_resolve_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISharcResolve", base_defines.data(), base_define_count);
+    }
+    if (options_.gi1_split_ours && probesCache())
+    {
+        // Split RC's hits read the world probes, traced with SHaRC's tracer (no cache writes).
+        probe_trace_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GIProbeTrace", base_defines.data(), base_define_count);
+        probe_scroll_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GIProbeScroll", base_defines.data(), base_define_count);
+        probe_blend_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GIProbeBlend", base_defines.data(), base_define_count);
+        if (options_.gi1_sun)
+            gi_sun_extract_ = gfxCreateComputeKernel(gfx_, gi1_program_, "GISunExtract", base_defines.data(), base_define_count);
+    }
+    if (options_.gi1_rc_fallback)
+    {
+        rc_fallback_ = gfxCreateComputeKernel(gfx_, gi1_program_, "RCFallback", base_defines.data(), base_define_count);
+        rc_combine_ = gfxCreateComputeKernel(gfx_, gi1_program_, "RCCombine", base_defines.data(), base_define_count);
+    }
+    rc_prepare_ = gfxCreateComputeKernel(gfx_, gi1_program_, "RCPrepare", base_defines.data(), base_define_count);
+    rc_reduce_ = gfxCreateComputeKernel(gfx_, gi1_program_, "RCReduce", base_defines.data(), base_define_count);
+    rc_trace_ = gfxCreateComputeKernel(gfx_, gi1_program_, "RCTrace", base_defines.data(), base_define_count);
+    rc_resolve_ = gfxCreateComputeKernel(gfx_, gi1_program_, "RCResolve", base_defines.data(), base_define_count);
     sample_screen_probes_kernel_ = gfxCreateComputeKernel(
         gfx_, gi1_program_, "SampleScreenProbes", base_defines.data(), base_define_count);
     if (options_.gi1_use_dxr10)
@@ -1618,6 +2168,8 @@ bool GI1::init(CapsaicinInternal const &capsaicin) noexcept
             gfx_, gi1_program_, "PopulateCellsMain", resampling_defines.data(), resampling_define_count);
         trace_reflections_kernel_ = gfxCreateComputeKernel(
             gfx_, gi1_program_, "TraceReflectionsMain", base_defines.data(), base_define_count);
+        if (options_.gi1_hybrid_reflections)
+            ssr_depth_kernel_ = gfxCreateComputeKernel(gfx_, gi1_program_, "SsrDepth", base_defines.data(), base_define_count);
     }
     if (options_.gi1_use_multibounce)
     {
@@ -1689,6 +2241,13 @@ bool GI1::init(CapsaicinInternal const &capsaicin) noexcept
         gfx_, gi1_program_, "ReprojectReflections", base_defines.data(), base_define_count);
     no_denoiser_reflections_kernel_ = gfxCreateComputeKernel(
         gfx_, gi1_program_, "NoDenoiserReflections", base_defines.data(), base_define_count);
+#ifdef GI1_NRD_SDK
+    if (options_.gi1_reflection_reblur)
+    {
+        reblur_kernels_[0] = gfxCreateComputeKernel(gfx_, gi1_program_, "ReblurPack", base_defines.data(), base_define_count);
+        reblur_kernels_[1] = gfxCreateComputeKernel(gfx_, gi1_program_, "ReblurUnpack", base_defines.data(), base_define_count);
+    }
+#endif
 
     reproject_gi_kernel_ =
         gfxCreateComputeKernel(gfx_, gi1_program_, "ReprojectGI", base_defines.data(), base_define_count);
@@ -1710,11 +2269,107 @@ bool GI1::init(CapsaicinInternal const &capsaicin) noexcept
     light_sampler->reserveBoundsValues(
         screen_probes_.max_ray_count * (options_.gi1_use_multibounce ? 2 : 1), this);
 
-    return !!filter_gi_kernel_;
+    return !!filter_gi_kernel_ && (!options_.gi1_sharc ||
+        (sharc_trace_ && sharc_update_ && sharc_resolve_ && sharc_query_ && trace_reflections_kernel_));
+}
+
+// The hardware ray traced GI as quality tiers. Each sets the options the tier needs; they take
+// effect from the next frame, and Custom leaves them alone. Both are AC Shadows' layout (SIGGRAPH
+// 2025): diffuse rays at quarter resolution (one per 2x2 pixels, ReBLUR diffuse SH) and reflection
+// rays at half resolution (ReBLUR specular), each marched in screen space before the world, the hits
+// lit directly and from NVIDIA SHaRC's cache, as stock GI-1's SHaRC option lights its probes'. The
+// tiers differ in CORTAO's samples only:
+//   Low:  8, CORTAO's Low.
+//   High: 16, as CORTAO's reference passes.
+// The GI methods compared, each set whole: every option a method sets is set by all of them, so
+// switching between them leaves nothing behind.
+void GI1::applyQuality(CapsaicinInternal &capsaicin, uint32_t const quality) noexcept
+{
+    RenderOptions const defaults {};
+    capsaicin.setOption<bool>("gi1_sdf_trace", false);
+    for (char const *option : {"gi1_split_rc", "gi1_sparse_rc", "gi1_split_hh1", "gi1_hddagi", "gi1_sdfgi",
+             "gi1_sdfgi_legacy", "gi1_screen_cascades", "gi1_rc_fallback", "gi1_disable_specular_materials"})
+        capsaicin.setOption<bool>(option, false);
+    capsaicin.setOption<bool>("gi1_screen_probes", quality == 3);
+    capsaicin.setOption<bool>("gi1_split_ours", quality == 4);
+    capsaicin.setOption<bool>("gi1_use_multibounce", true);
+    capsaicin.setOption<uint32_t>("gi1_reflection_reblur", 0u);
+    if (quality <= 1)
+    {
+        // Stock GI-1: its screen probes, lit from its hash grid or SHaRC, its own denoiser.
+        capsaicin.setOption<uint32_t>("gi1_nrd", 0u);
+        capsaicin.setOption<bool>("gi1_sharc", quality == 1);
+        capsaicin.setOption<bool>("gi1_cortao", false);
+        capsaicin.setOption<bool>("gi1_hybrid_reflections", defaults.gi1_hybrid_reflections);
+        capsaicin.setOption<bool>("gi1_sharc_hits", defaults.gi1_sharc_hits);
+        capsaicin.setOption<uint32_t>("gi1_sharc_rate", defaults.gi1_sharc_rate);
+        capsaicin.setOption<float>("gi1_sharc_scale", defaults.gi1_sharc_scale);
+        return;
+    }
+    // Our rays, their hits lit directly and from SHaRC's cache (1 in 4 written, coarse cells).
+    capsaicin.setOption<uint32_t>("gi1_nrd", quality == 2 ? 1u : 0u);
+    capsaicin.setOption<bool>("gi1_sharc", true);
+    capsaicin.setOption<uint32_t>("gi1_nrd_cache", 0u);
+    capsaicin.setOption<bool>("gi1_nrd_half", true);
+    capsaicin.setOption<bool>("gi1_nrd_split", true);
+    capsaicin.setOption<bool>("gi1_split_rc", quality == 4);
+    // Screen space first for ReBLUR's reflections; GI-1's own reflections for the other two.
+    capsaicin.setOption<bool>("gi1_hybrid_reflections", quality == 2);
+    capsaicin.setOption<bool>("gi1_sharc_hits", true);
+    capsaicin.setOption<uint32_t>("gi1_sharc_rate", 4);
+    capsaicin.setOption<float>("gi1_sharc_scale", 16.0F);
+    // Full resolution CORTAO for contact detail below the rays, and its bent normal for the
+    // diffuse; its samples change every frame and rely on TAA (FSR here) to average them.
+    capsaicin.setOption<bool>("gi1_cortao", true);
+    capsaicin.setOption<bool>("gi1_cortao_bent", true);
+    capsaicin.setOption<bool>("gi1_cortao_probe_ao", false);
+    capsaicin.setOption<bool>("taa_enable", true);
+    capsaicin.setOption<float>("gi1_cortao_radius", 0.0F);
+    capsaicin.setOption<uint32_t>("gi1_cortao_samples", 8u);
+}
+
+// The bounce lighting our rays' hits read, the sun, and CORTAO's own passes: before the rays,
+// whichever filter (ReBLUR, or GI-1's screen probes) takes them.
+void GI1::prepareBounce(CapsaicinInternal &capsaicin) noexcept
+{
+    if (godotCache())
+    {
+        TimedSection const timer(*this, "Godot SDFGI");
+        renderHDDA(capsaicin, uint2(0));
+    }
+    if (probesCache())
+    {
+        // The sun, found in the environment map each frame, as the light AC Shadows has.
+        if (!gi_sun_) gi_sun_ = gfxCreateBuffer<float4>(gfx_, 3);
+        gfxProgramSetParameter(gfx_, gi1_program_, "g_GISun", gi_sun_);
+        if (options_.gi1_sun)
+        {
+            gfxCommandBindKernel(gfx_, gi_sun_extract_);
+            gfxCommandDispatch(gfx_, 1, 1, 1);
+        }
+        if (sharcHits()) sharcCache(); // the probe rays write their hits into it
+        renderProbes(capsaicin);
+    }
+    else
+        releaseProbes();
+    // CORTAO's own passes first: the lighting below reads its bent normal.
+    if (options_.gi1_cortao)
+        renderCortao(capsaicin, false);
+    else
+    {
+        gfxProgramSetParameter(gfx_, gi1_program_, "g_CortaoBent", irradiance_buffer_); // unread
+        gfxProgramSetParameter(gfx_, gi1_program_, "g_UseCortaoBent", 0u);
+    }
 }
 
 void GI1::render(CapsaicinInternal &capsaicin) noexcept
 {
+    dims_ = capsaicin.getRenderDimensions();
+    if (uint32_t const quality = capsaicin.getOption<uint32_t>("gi1_quality"); quality != applied_quality_)
+    {
+        applied_quality_ = quality;
+        if (applied_quality_ < 5) applyQuality(capsaicin, applied_quality_);
+    }
     RenderOptions const options            = convertOptions(capsaicin.getOptions());
     auto                light_sampler      = capsaicin.getComponent<LightSamplerGridStream>();
     auto                brdf_lut           = capsaicin.getComponent<BrdfLut>();
@@ -1722,13 +2377,53 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
     auto                blue_noise_sampler = capsaicin.getComponent<BlueNoiseSampler>();
     auto const          rng                = capsaicin.getComponent<RandomNumberGenerator>();
 
+    // The mirror test is shown through the Reflection debug view.
+    if (bool const mirror = options.gi1_mirror != 0; mirror != mirror_shown_)
+    {
+        if (mirror) capsaicin.setDebugView("Reflection");
+        else if (capsaicin.getCurrentDebugView() == "Reflection") capsaicin.setDebugView("None");
+        mirror_shown_ = mirror;
+    }
     auto const debug_view = capsaicin.getCurrentDebugView();
     bool const needs_debug_view =
         debug_view != debug_view_
         && ((debug_view_.starts_with("HashGridCache_") && !debug_view.starts_with("HashGridCache_"))
             || (!debug_view_.starts_with("HashGridCache_") && debug_view.starts_with("HashGridCache_")));
 
-    bool const needs_recompile =
+    bool const sw_changed = options.gi1_sdfgi_legacy != options_.gi1_sdfgi_legacy ||
+        options.gi1_godot45 != options_.gi1_godot45 ||
+        options.gi1_sdfgi_occlusion != options_.gi1_sdfgi_occlusion ||
+        options.gi1_sdfgi != options_.gi1_sdfgi ||
+        options.gi1_hddagi != options_.gi1_hddagi ||
+        options.gi1_hh1_reflections != options_.gi1_hh1_reflections ||
+        options.gi1_split_hh1 != options_.gi1_split_hh1 ||
+        (options.gi1_split_rc && options.gi1_split_stride != options_.gi1_split_stride) ||
+        options.gi1_split_stabilize != options_.gi1_split_stabilize ||
+        (options.gi1_split_cm1 > 0.0F) != (options_.gi1_split_cm1 > 0.0F) ||
+        options.gi1_split_cm1_mode != options_.gi1_split_cm1_mode ||
+        options.gi1_split_specular != options_.gi1_split_specular ||
+        options.gi1_mirror != options_.gi1_mirror ||
+        options.gi1_hybrid_cones != options_.gi1_hybrid_cones ||
+        (options.gi1_split_budget != 0) != (options_.gi1_split_budget != 0) ||
+        options.gi1_split_adaptive != options_.gi1_split_adaptive ||
+        options.gi1_hybrid_reflections != options_.gi1_hybrid_reflections ||
+        options.gi1_reflection_reblur != options_.gi1_reflection_reblur ||
+        options.gi1_split_gather != options_.gi1_split_gather ||
+        options.gi1_split_rc != options_.gi1_split_rc ||
+        options.gi1_sparse_rc != options_.gi1_sparse_rc ||
+        options.gi1_nrd != options_.gi1_nrd || options.gi1_nrd_half != options_.gi1_nrd_half ||
+        options.gi1_screen_probes != options_.gi1_screen_probes ||
+        options.gi1_split_ours != options_.gi1_split_ours ||
+        options.gi1_nrd_split != options_.gi1_nrd_split || options.gi1_sharc_hits != options_.gi1_sharc_hits ||
+        options.gi1_cortao != options_.gi1_cortao ||
+        options.gi1_nrd_cache != options_.gi1_nrd_cache || options.gi1_sun != options_.gi1_sun ||
+        options.gi1_sharc != options_.gi1_sharc ||
+        (options.gi1_sharc && (options.gi1_use_direct_lighting != options_.gi1_use_direct_lighting ||
+            options.gi1_disable_albedo_textures != options_.gi1_disable_albedo_textures)) ||
+        options.gi1_rc_stride != options_.gi1_rc_stride ||
+        options.gi1_rc_share != options_.gi1_rc_share ||
+        options.gi1_rc_fallback != options_.gi1_rc_fallback || options.gi1_brix_accel != options_.gi1_brix_accel || options.gi1_brix_mode != options_.gi1_brix_mode || options.gi1_brixelizer != options_.gi1_brixelizer || options.gi1_tinybvh != options_.gi1_tinybvh || options.gi1_software_trace != options_.gi1_software_trace || options.gi1_sdf_trace != options_.gi1_sdf_trace;
+    bool const needs_recompile = sw_changed ||
         options.gi1_use_resampling != options_.gi1_use_resampling
         || options.gi1_disable_alpha_testing != options_.gi1_disable_alpha_testing
         || options.gi1_disable_specular_materials != options_.gi1_disable_specular_materials
@@ -1737,7 +2432,18 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         || options_.gi1_use_dxr10 != options.gi1_use_dxr10
         || options_.gi1_hash_grid_cache_debug_stats != options.gi1_hash_grid_cache_debug_stats;
 
-    bool const needs_hash_grid_clear =
+    bool const trace_changed = sw_changed || options.gi1_hdda_cell != options_.gi1_hdda_cell || options.gi1_split_spacing != options_.gi1_split_spacing ||
+        (options.gi1_split_rc && options.gi1_use_direct_lighting != options_.gi1_use_direct_lighting) || options.gi1_screen_cascades != options_.gi1_screen_cascades || options.gi1_nrd_cache != options_.gi1_nrd_cache;
+    if (trace_changed)
+    {
+        releaseCascades();
+        for (auto &mask : screen_probes_.probe_mask_buffers_)
+        {
+            gfxDestroyTexture(gfx_, mask);
+            mask = {};
+        }
+    }
+    bool const needs_hash_grid_clear = trace_changed ||
         options_.gi1_hash_grid_cache_cell_size != options.gi1_hash_grid_cache_cell_size
         || options_.gi1_hash_grid_cache_min_cell_size != options.gi1_hash_grid_cache_min_cell_size
         || options_.gi1_hash_grid_cache_debug_mip_level != options.gi1_hash_grid_cache_debug_mip_level
@@ -1782,6 +2488,18 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
             gfxCreateGraphicsKernel(gfx_, gi1_program_, debug_reflection_draw_state, "DebugReflection");
     }
 
+#ifdef GI1_BRIXELIZER_SDK
+    if (options_.gi1_brixelizer && !updateBrixelizer(capsaicin))
+    {
+        capsaicin.setOption<bool>("gi1_brixelizer",false);
+        if (options_.gi1_rc_fallback) capsaicin.setOption<uint32_t>("gi1_rc_fallback",0);
+        return;
+    }
+#endif
+#ifdef GI1_SW
+    if (options_.gi1_software_trace && ((!options_.gi1_brixelizer && !options_.gi1_sdf_trace) || options_.gi1_tinybvh))
+        updateSoftwareTree(capsaicin);
+#endif
     // Clear the hash-grid cache if user's changed the cell size
     if (needs_hash_grid_clear)
     {
@@ -1970,8 +2688,16 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         static_cast<int32_t>(options.gi1_glossy_reflections_cleanup_fireflies_full_radius);
     glossy_reflections_constant_data.low_roughness_threshold =
         options.gi1_glossy_reflections_low_roughness_threshold;
+    // The Reflection debug view can be created without shader defines.
+    // SDFGI provides directional lighting even for fully rough surfaces.
     glossy_reflections_constant_data.high_roughness_threshold =
-        options.gi1_glossy_reflections_high_roughness_threshold;
+        options.gi1_sdfgi && !options.gi1_sdfgi_legacy ? 1.0F : options.gi1_glossy_reflections_high_roughness_threshold;
+    // Cascade cones take over where the lobe is wide enough for the probe directions.
+    if (options.gi1_mirror)
+        glossy_reflections_constant_data.high_roughness_threshold = 1.0F;
+    else if (options.gi1_split_specular)
+        glossy_reflections_constant_data.high_roughness_threshold =
+            std::min(glossy_reflections_constant_data.high_roughness_threshold, 0.4F);
     glossy_reflections_constant_data.half_res = options.gi1_glossy_reflections_halfres ? 1 : 0;
     gfxBufferGetData<GlossyReflectionsConstants>(gfx_, glossy_reflections_constants)[0] =
         glossy_reflections_constant_data;
@@ -1982,11 +2708,32 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
     gfxProgramSetParameter(gfx_, gi1_program_, "g_Exposure", capsaicin.getSharedBuffer("Exposure"));
     gfxProgramSetParameter(gfx_, gi1_program_, "g_Eye", camera.eye);
     gfxProgramSetParameter(gfx_, gi1_program_, "g_NearFar", near_far);
+    GfxBuffer validation;
+    bool const compareBricks = options_.gi1_brix_accel && GetEnvironmentVariableA("GI1_VALIDATE_BRICKS", nullptr, 0);
+    if (compareBricks || (options_.gi1_software_trace && !options_.gi1_brixelizer && GetEnvironmentVariableA("GI1_VALIDATE_SW", nullptr, 0)))
+    {
+        validation = gfxCreateBuffer<uint32_t>(gfx_,32);
+        gfxCommandClearBuffer(gfx_,validation);
+        gfxProgramSetParameter(gfx_,gi1_program_,"g_SWValidation",validation);
+    }
     gfxProgramSetParameter(gfx_, gi1_program_, "g_FrameIndex", frame_index);
     gfxProgramSetParameter(gfx_, gi1_program_, "g_PreviousEye", capsaicin.getPrevCamera().eye);
     gfxProgramSetParameter(gfx_, gi1_program_, "g_BufferDimensions", capsaicin.getRenderDimensions());
+    // Test hook. GI1_TEST_VIEW=name selects a debug view, so benchmark runs can dump raw buffers.
+    char viewText[64] = {};
+    if (frame_index == 2 && GetEnvironmentVariableA("GI1_TEST_VIEW", viewText, sizeof(viewText)))
+        capsaicin.setDebugView(viewText);
+    // Test hook. GI1_TEST_HYBRID=N switches hybrid reflections at frame N, as the menu does.
+    char hybridText[16] = {};
+    if (GetEnvironmentVariableA("GI1_TEST_HYBRID", hybridText, sizeof(hybridText)) &&
+        frame_index == static_cast<uint32_t>(atoi(hybridText)))
+        capsaicin.setOption<bool>("gi1_hybrid_reflections", !options.gi1_hybrid_reflections);
+    // Test hook. GI1_SPLIT_TEST_FLIP=N turns hit lighting off from frame N to check the response.
+    char flipText[16] = {};
+    bool const flipped = GetEnvironmentVariableA("GI1_SPLIT_TEST_FLIP", flipText, sizeof(flipText)) &&
+        frame_index >= static_cast<uint32_t>(atoi(flipText));
     gfxProgramSetParameter(
-        gfx_, gi1_program_, "g_UseDirectLighting", options_.gi1_use_direct_lighting ? 1 : 0);
+        gfx_, gi1_program_, "g_UseDirectLighting", options_.gi1_use_direct_lighting && !flipped ? 1 : 0);
     gfxProgramSetParameter(gfx_, gi1_program_, "g_UseTemporalFeedback",
         options_.gi1_use_temporal_feedback ? (options.gi1_use_multibounce ? 0 : 1) : 0);
     gfxProgramSetParameter(
@@ -2064,6 +2811,9 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
     gfxProgramSetParameter(gfx_, gi1_program_, "g_TextureSampler", capsaicin.getLinearSampler());
 
     gfxProgramSetParameter(gfx_, gi1_program_, "g_GI1Constants", gi1_constants);
+    // The field must be current before any software ray, and needs the scene bound above.
+    // With Godot's probes the field is built with them, once the light sampler is current.
+    if (options_.gi1_sdf_trace && !godotCache()) buildSDFTraceField(capsaicin);
     gfxProgramSetParameter(gfx_, gi1_program_, "g_ScreenProbesConstants", screen_probes_constants);
     gfxProgramSetParameter(gfx_, gi1_program_, "g_HashGridCacheConstants", hash_grid_cache_constants);
     gfxProgramSetParameter(gfx_, gi1_program_, "g_WorldSpaceReSTIRConstants", world_space_restir_constants);
@@ -2223,6 +2973,25 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
     gfxProgramSetParameter(gfx_, gi1_program_, "g_GIDenoiser_PreviousColorDeltaBuffer",
         gi_denoiser_.color_delta_buffers_[1 - gi_denoiser_.color_buffer_index_]);
 
+#ifdef GI1_NRD_SDK
+    if (options.gi1_nrd)
+    {
+        light_sampler->update(capsaicin, this);
+        prepareBounce(capsaicin);
+        if (!renderNrd(capsaicin, needs_hash_grid_clear || needs_recompile))
+        {
+            GFX_PRINTLN("REBLUR failed, returning to GI-1.");
+            capsaicin.setOption<uint32_t>("gi1_nrd", 0u);
+            return;
+        }
+        if (options_.gi1_cortao)
+            renderCortao(capsaicin, true);
+        if (debug_view_ == "IndirectDiffuse")
+            gfxCommandCopyTexture(gfx_, capsaicin.getSharedTexture("IndirectDiffuse"), irradiance_buffer_);
+    }
+    else
+#endif
+    {
     // Clear bucket overflow count
     if (options_.gi1_hash_grid_cache_debug_stats)
     {
@@ -2235,7 +3004,12 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDispatch(gfx_, num_groups_x, 1, 1);
     }
 
-    // Purge the unused tiles (square or cube of cells) within our hash-grid cache
+    if (options.gi1_sharc)
+    {
+        gfxCommandBindKernel(gfx_, clear_counters_kernel_);
+        gfxCommandDispatch(gfx_, 1, 1, 1);
+    }
+    else // Purge the unused tiles within the native hash-grid cache
     {
         TimedSection const timed_section(*this, "PurgeRadianceCache");
 
@@ -2253,6 +3027,73 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
     }
 
+    if (options.gi1_hddagi)
+    {
+        light_sampler->update(capsaicin, this);
+        if (options.gi1_godot45)
+        {
+            TimedSection const timer(*this, "Godot 4.5 SDFGI");
+            renderGodot45(capsaicin, render_dimensions);
+        }
+        else
+            renderHDDA(capsaicin, render_dimensions);
+    }
+    else if (options.gi1_split_rc)
+    {
+        // Both gathers share the same world-space trace and merge.
+        light_sampler->update(capsaicin, this);
+        // Native Split RC can accumulate at the same pixel while the camera is still.
+        // Compare unjittered matrices so TAA jitter doesn't reset the history.
+        auto const &view = capsaicin.getCameraMatrices(false);
+        bool const resetSplit = trace_changed || needs_recompile || frame_index == 0 ||
+            capsaicin.getRenderDimensionsUpdated();
+        // 1 discards the display history, 2 reprojects it because the camera moved.
+        bool const moved = view.view_projection != view.view_projection_prev;
+        gfxProgramSetParameter(gfx_, gi1_program_, "g_RCReset", resetSplit ? 1U : moved ? 2U : 0U);
+        if (options.gi1_split_ours) prepareBounce(capsaicin);
+        if (splitSharc())
+        {
+            // SHaRC's update and resolve before Split RC's rays read it.
+            if (sharcCache() || resetSplit)
+            {
+                gfxCommandClearBuffer(gfx_, sharc_keys_);
+                gfxCommandClearBuffer(gfx_, sharc_accum_);
+                gfxCommandClearBuffer(gfx_, sharc_data_);
+            }
+            uint32_t const stride = std::max(options_.gi1_split_stride, 1u);
+            uint2 const cells = (render_dimensions + stride - 1u) / stride;
+            gfxProgramSetParameter(gfx_, gi1_program_, "g_SplitStride", options_.gi1_split_stride);
+            {
+                TimedSection const timer(*this, "SHARC Update");
+                gfxCommandBindKernel(gfx_, split_sharc_update_);
+                gfxCommandDispatch(gfx_, (cells.x + 7) / 8, (cells.y + 7) / 8, 1);
+            }
+            TimedSection const timer(*this, "SHARC Resolve");
+            gfxCommandBindKernel(gfx_, sharc_resolve_);
+            gfxCommandDispatch(gfx_, (1u << 21) / 64, 1, 1);
+        }
+        traceSplit(render_dimensions);
+        // GI1_VALIDATE_SPLIT=N logs the counters at frame N. Values below 2 mean frame 32.
+        char validateText[16] = {};
+        bool const validate = GetEnvironmentVariableA("GI1_VALIDATE_SPLIT", validateText, sizeof(validateText)) != 0;
+        uint32_t const validateFrame = atoi(validateText) < 2 ? 32u : static_cast<uint32_t>(atoi(validateText));
+        // GI1_VALIDATE_SPLIT=A-B logs every frame in that range.
+        char const *rangeEnd = strchr(validateText, '-');
+        uint32_t const validateLast = rangeEnd ? static_cast<uint32_t>(atoi(rangeEnd + 1)) : validateFrame;
+        if (validate && frame_index >= validateFrame && frame_index <= validateLast)
+        {
+            auto readback = gfxCreateBuffer<uint32_t>(gfx_, 8, nullptr, kGfxCpuAccess_Read);
+            gfxCommandCopyBuffer(gfx_, readback, split_counts_);
+            gfxFinish(gfx_);
+            auto const *v = gfxBufferGetData<uint32_t>(gfx_, readback);
+            if (v)
+                GFX_PRINTLN("%s probes %u %u %u %u, rays %u, hash overflows %u, secondary %u, changed %u",
+                    options.gi1_sparse_rc ? "Sparse" : "Split", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+            gfxDestroyBuffer(gfx_, readback);
+        }
+    }
+    if (!options.gi1_split_rc || options.gi1_split_gather)
+    {
     // Reproject the previous screen probes into the current frame
     {
         TimedSection const timed_section(*this, "ReprojectScreenProbes");
@@ -2330,201 +3171,254 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDispatch(gfx_, num_groups_x, 1, 1);
     }
 
-    // Now we go and populate the newly spawned probes
-    {
-        TimedSection const timed_section(*this, "PopulateScreenProbesCells");
-
-        if (options.gi1_use_dxr10)
-        {
-            gfxSbtSetShaderGroup(
-                gfx_, sbt_, kGfxShaderGroupType_Raygen, 0, kPopulateScreenProbesRaygenShaderName);
-            gfxSbtSetShaderGroup(
-                gfx_, sbt_, kGfxShaderGroupType_Miss, 0, kPopulateScreenProbesMissShaderName);
-            for (uint32_t i = 0; i < capsaicin.getRaytracingPrimitiveCount(); i++)
-            {
-                gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Hit,
-                    i * capsaicin.getSbtStrideInEntries(kGfxShaderGroupType_Hit),
-                    kPopulateScreenProbesHitGroupName);
-            }
-            gfxCommandBindKernel(gfx_, populate_screen_probes_kernel_);
-            gfxCommandDispatchRays(gfx_, sbt_, screen_probes_.max_ray_count, 1, 1);
-        }
-        else
-        {
-            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, populate_screen_probes_kernel_);
-            uint32_t const  num_groups_x =
-                (screen_probes_.max_ray_count + num_threads[0] - 1) / num_threads[0];
-
-            gfxCommandBindKernel(gfx_, populate_screen_probes_kernel_);
-            gfxCommandDispatch(gfx_, num_groups_x, 1, 1);
-        }
-    }
-
-    // Discover indirect cells we need for multibounce
-    if (options.gi1_use_multibounce)
-    {
-        TimedSection const timed_section(*this, "PopulateMultibounceCells");
-
-        if (options.gi1_use_dxr10)
-        {
-            gfxSbtSetShaderGroup(
-                gfx_, sbt_, kGfxShaderGroupType_Raygen, 0, kPopulateMultibounceCellsRaygenShaderName);
-            gfxSbtSetShaderGroup(
-                gfx_, sbt_, kGfxShaderGroupType_Miss, 0, kPopulateMultibounceCellsMissShaderName);
-            for (uint32_t i = 0; i < capsaicin.getRaytracingPrimitiveCount(); i++)
-            {
-                gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Hit,
-                    i * capsaicin.getSbtStrideInEntries(kGfxShaderGroupType_Hit),
-                    kPopulateMultibounceCellsHitGroupName);
-            }
-
-            generateDispatchRays(hash_grid_cache_.radiance_cache_visibility_count_buffer0_);
-
-            gfxCommandBindKernel(gfx_, populate_multibounce_cells_kernel_);
-            gfxCommandDispatchRaysIndirect(gfx_, sbt_, dispatch_command_buffer_);
-        }
-        else
-        {
-            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, populate_multibounce_cells_kernel_);
-            generateDispatch(hash_grid_cache_.radiance_cache_visibility_count_buffer0_, num_threads[0]);
-
-            gfxCommandBindKernel(gfx_, populate_multibounce_cells_kernel_);
-            gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
-        }
-    }
-
-    // Update light sampling data structure
+    if (options.gi1_sharc && !options.gi1_rc_fallback)
     {
         light_sampler->update(capsaicin, this);
+        if (options.gi1_screen_probes) prepareBounce(capsaicin);
+        traceSharc(needs_hash_grid_clear || needs_recompile, frame_index);
     }
-
-    // Clear our cache prior to generating new reservoirs
-    if (options_.gi1_use_resampling)
+    else if (options.gi1_split_gather)
     {
-        TimedSection const timed_section(*this, "ClearReservoirs");
-
-        uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, clear_reservoirs_kernel_);
-        uint32_t const  num_groups_x =
-            (WorldSpaceReSTIR::kConstant_NumEntries + num_threads[0] - 1) / num_threads[0];
-
-        gfxCommandBindKernel(gfx_, clear_reservoirs_kernel_);
-        gfxCommandDispatch(gfx_, num_groups_x, 1, 1);
+        TimedSection const timer(*this, "SplitSampleProbes");
+        gfxCommandBindKernel(gfx_, split_kernels_[9]);
+        gfxCommandDispatch(gfx_, (screen_probes_.max_ray_count + 63) / 64, 1, 1);
     }
-
-    // Generate reservoirs for our secondary hit points
+    else if (options.gi1_screen_cascades)
     {
-        TimedSection const timed_section(*this, "GenerateReservoirs");
-
-        uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, generate_reservoirs_kernel_);
-        generateDispatch(hash_grid_cache_.radiance_cache_visibility_count_buffer0_, num_threads[0]);
-
-        gfxCommandBindKernel(gfx_, generate_reservoirs_kernel_);
-        gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
-    }
-
-    if (options.gi1_use_multibounce)
-    {
-        TimedSection const timed_section(*this, "GenerateMultibounceReservoirs");
-
-        uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, generate_multibounce_reservoirs_kernel_);
-        generateDispatch(hash_grid_cache_.radiance_cache_visibility_count_buffer1_, num_threads[0]);
-
-        gfxCommandBindKernel(gfx_, generate_multibounce_reservoirs_kernel_);
-        gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
-    }
-
-    // Compact the reservoir caching structure
-    if (options_.gi1_use_resampling)
-    {
-        TimedSection const timed_section(*this, "CompactReservoirs");
-
-        uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, compact_reservoirs_kernel_);
-        generateDispatch(world_space_restir_.reservoir_hash_list_count_buffer_, num_threads[0]);
-
-        gfxCommandScanSum(gfx_, kGfxDataType_Uint,
-            world_space_restir_
-                .reservoir_hash_index_buffers_[world_space_restir_.reservoir_indirect_sample_buffer_index_],
-            world_space_restir_
-                .reservoir_hash_count_buffers_[world_space_restir_.reservoir_indirect_sample_buffer_index_]);
-        gfxCommandBindKernel(gfx_, compact_reservoirs_kernel_);
-        gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
-    }
-
-    // Perform world-space reservoir reuse if enabled
-    if (options_.gi1_use_resampling)
-    {
-        TimedSection const timed_section(*this, "ResampleReservoirs");
-
-        uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, resample_reservoirs_kernel_);
-        generateDispatch(hash_grid_cache_.radiance_cache_visibility_ray_count_buffer_, num_threads[0]);
-
-        gfxCommandBindKernel(gfx_, resample_reservoirs_kernel_);
-        gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
-    }
-
-    // Populate the cells of our world-space hash-grid radiance cache
-    {
-        TimedSection const timed_section(*this, "PopulateRadianceCache");
-
-        if (options.gi1_use_dxr10)
+        traceCascades(render_dimensions, trace_changed || frame_index == 0);
+        if (options.gi1_rc_fallback && frame_index == 32 && GetEnvironmentVariableA("GI1_VALIDATE_RC", nullptr, 0))
         {
-            gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Raygen, 0, kPopulateCellsRaygenShaderName);
-            gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Miss, 0, kPopulateCellsMissShaderName);
-            for (uint32_t i = 0; i < capsaicin.getRaytracingPrimitiveCount(); i++)
-            {
-                gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Hit,
-                    i * capsaicin.getSbtStrideInEntries(kGfxShaderGroupType_Hit), kPopulateCellsHitGroupName);
-            }
-
-            generateDispatchRays(hash_grid_cache_.radiance_cache_visibility_ray_count_buffer_);
-
-            gfxCommandBindKernel(gfx_, populate_cells_kernel_);
-            gfxCommandDispatchRaysIndirect(gfx_, sbt_, dispatch_command_buffer_);
+            auto readback = gfxCreateBuffer<uint32_t>(gfx_, 1, nullptr, kGfxCpuAccess_Read);
+            gfxCommandCopyBuffer(gfx_, readback, rc_count_);
+            gfxFinish(gfx_);
+            if (auto const *count = gfxBufferGetData<uint32_t>(gfx_, readback))
+                GFX_PRINTLN("RC stride %u, primary fallback rays %u, GI-1 sample capacity %u",
+                    options.gi1_rc_stride, count[0], screen_probes_.max_ray_count);
+            gfxDestroyBuffer(gfx_, readback);
         }
-        else
+    }
+    else
+    {
+        // Now we go and populate the newly spawned probes
         {
-            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, populate_cells_kernel_);
-            generateDispatch(hash_grid_cache_.radiance_cache_visibility_ray_count_buffer_, num_threads[0]);
+            TimedSection const timed_section(*this, "PopulateScreenProbesCells");
 
-            gfxCommandBindKernel(gfx_, populate_cells_kernel_);
+            if (options.gi1_use_dxr10)
+            {
+                gfxSbtSetShaderGroup(
+                    gfx_, sbt_, kGfxShaderGroupType_Raygen, 0, kPopulateScreenProbesRaygenShaderName);
+                gfxSbtSetShaderGroup(
+                    gfx_, sbt_, kGfxShaderGroupType_Miss, 0, kPopulateScreenProbesMissShaderName);
+                for (uint32_t i = 0; i < capsaicin.getRaytracingPrimitiveCount(); i++)
+                {
+                    gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Hit,
+                        i * capsaicin.getSbtStrideInEntries(kGfxShaderGroupType_Hit),
+                        kPopulateScreenProbesHitGroupName);
+                }
+                gfxCommandBindKernel(gfx_, populate_screen_probes_kernel_);
+                gfxCommandDispatchRays(gfx_, sbt_, screen_probes_.max_ray_count, 1, 1);
+            }
+            else
+            {
+                uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, populate_screen_probes_kernel_);
+                uint32_t const  num_groups_x =
+                    (screen_probes_.max_ray_count + num_threads[0] - 1) / num_threads[0];
+
+                gfxCommandBindKernel(gfx_, populate_screen_probes_kernel_);
+                gfxCommandDispatch(gfx_, num_groups_x, 1, 1);
+            }
+        }
+
+    }
+    if (options.gi1_sharc && options.gi1_rc_fallback)
+    {
+        light_sampler->update(capsaicin, this);
+        traceSharc(needs_hash_grid_clear || needs_recompile, frame_index);
+    }
+    else if (options.gi1_rc_fallback)
+    {
+        TimedSection const timed_section(*this, "TraceRCFallback");
+        generateDispatch(rc_count_, 64);
+        gfxCommandBindKernel(gfx_, rc_fallback_);
+        gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+    }
+    if (!options.gi1_sharc && !options.gi1_split_rc && (!options.gi1_screen_cascades || options.gi1_rc_fallback))
+    {
+        // Discover indirect cells we need for multibounce
+        if (options.gi1_use_multibounce)
+        {
+            TimedSection const timed_section(*this, "PopulateMultibounceCells");
+
+            if (options.gi1_use_dxr10)
+            {
+                gfxSbtSetShaderGroup(
+                    gfx_, sbt_, kGfxShaderGroupType_Raygen, 0, kPopulateMultibounceCellsRaygenShaderName);
+                gfxSbtSetShaderGroup(
+                    gfx_, sbt_, kGfxShaderGroupType_Miss, 0, kPopulateMultibounceCellsMissShaderName);
+                for (uint32_t i = 0; i < capsaicin.getRaytracingPrimitiveCount(); i++)
+                {
+                    gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Hit,
+                        i * capsaicin.getSbtStrideInEntries(kGfxShaderGroupType_Hit),
+                        kPopulateMultibounceCellsHitGroupName);
+                }
+
+                generateDispatchRays(hash_grid_cache_.radiance_cache_visibility_count_buffer0_);
+
+                gfxCommandBindKernel(gfx_, populate_multibounce_cells_kernel_);
+                gfxCommandDispatchRaysIndirect(gfx_, sbt_, dispatch_command_buffer_);
+            }
+            else
+            {
+                uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, populate_multibounce_cells_kernel_);
+                generateDispatch(hash_grid_cache_.radiance_cache_visibility_count_buffer0_, num_threads[0]);
+
+                gfxCommandBindKernel(gfx_, populate_multibounce_cells_kernel_);
+                gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+            }
+        }
+
+        // Update light sampling data structure
+        {
+            light_sampler->update(capsaicin, this);
+        }
+
+        // Clear our cache prior to generating new reservoirs
+        if (options_.gi1_use_resampling)
+        {
+            TimedSection const timed_section(*this, "ClearReservoirs");
+
+            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, clear_reservoirs_kernel_);
+            uint32_t const  num_groups_x =
+                (WorldSpaceReSTIR::kConstant_NumEntries + num_threads[0] - 1) / num_threads[0];
+
+            gfxCommandBindKernel(gfx_, clear_reservoirs_kernel_);
+            gfxCommandDispatch(gfx_, num_groups_x, 1, 1);
+        }
+
+        // Generate reservoirs for our secondary hit points
+        {
+            TimedSection const timed_section(*this, "GenerateReservoirs");
+
+            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, generate_reservoirs_kernel_);
+            generateDispatch(hash_grid_cache_.radiance_cache_visibility_count_buffer0_, num_threads[0]);
+
+            gfxCommandBindKernel(gfx_, generate_reservoirs_kernel_);
             gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
         }
+
+        if (options.gi1_use_multibounce)
+        {
+            TimedSection const timed_section(*this, "GenerateMultibounceReservoirs");
+
+            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, generate_multibounce_reservoirs_kernel_);
+            generateDispatch(hash_grid_cache_.radiance_cache_visibility_count_buffer1_, num_threads[0]);
+
+            gfxCommandBindKernel(gfx_, generate_multibounce_reservoirs_kernel_);
+            gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+        }
+
+        // Compact the reservoir caching structure
+        if (options_.gi1_use_resampling)
+        {
+            TimedSection const timed_section(*this, "CompactReservoirs");
+
+            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, compact_reservoirs_kernel_);
+            generateDispatch(world_space_restir_.reservoir_hash_list_count_buffer_, num_threads[0]);
+
+            gfxCommandScanSum(gfx_, kGfxDataType_Uint,
+                world_space_restir_
+                    .reservoir_hash_index_buffers_[world_space_restir_.reservoir_indirect_sample_buffer_index_],
+                world_space_restir_
+                    .reservoir_hash_count_buffers_[world_space_restir_.reservoir_indirect_sample_buffer_index_]);
+            gfxCommandBindKernel(gfx_, compact_reservoirs_kernel_);
+            gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+        }
+
+        // Perform world-space reservoir reuse if enabled
+        if (options_.gi1_use_resampling)
+        {
+            TimedSection const timed_section(*this, "ResampleReservoirs");
+
+            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, resample_reservoirs_kernel_);
+            generateDispatch(hash_grid_cache_.radiance_cache_visibility_ray_count_buffer_, num_threads[0]);
+
+            gfxCommandBindKernel(gfx_, resample_reservoirs_kernel_);
+            gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+        }
+
+        // Populate the cells of our world-space hash-grid radiance cache
+        {
+            TimedSection const timed_section(*this, "PopulateRadianceCache");
+
+            if (options.gi1_use_dxr10)
+            {
+                gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Raygen, 0, kPopulateCellsRaygenShaderName);
+                gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Miss, 0, kPopulateCellsMissShaderName);
+                for (uint32_t i = 0; i < capsaicin.getRaytracingPrimitiveCount(); i++)
+                {
+                    gfxSbtSetShaderGroup(gfx_, sbt_, kGfxShaderGroupType_Hit,
+                        i * capsaicin.getSbtStrideInEntries(kGfxShaderGroupType_Hit), kPopulateCellsHitGroupName);
+                }
+
+                generateDispatchRays(hash_grid_cache_.radiance_cache_visibility_ray_count_buffer_);
+
+                gfxCommandBindKernel(gfx_, populate_cells_kernel_);
+                gfxCommandDispatchRaysIndirect(gfx_, sbt_, dispatch_command_buffer_);
+            }
+            else
+            {
+                uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, populate_cells_kernel_);
+                generateDispatch(hash_grid_cache_.radiance_cache_visibility_ray_count_buffer_, num_threads[0]);
+
+                gfxCommandBindKernel(gfx_, populate_cells_kernel_);
+                gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+            }
+        }
+
+        // Update our tiles using the result of the raytracing
+        {
+            TimedSection const timed_section(*this, "UpdateRadianceCache");
+
+            gfxCommandBindKernel(gfx_, generate_update_tiles_dispatch_kernel_);
+            gfxCommandDispatch(gfx_, 1, 1, 1);
+
+            gfxCommandBindKernel(gfx_, update_tiles_kernel_);
+            gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+        }
+
+        // Resolve bounce 1 cells into first bounce cells using last frame
+        if (options.gi1_use_multibounce)
+        {
+            TimedSection const timed_section(*this, "UpdateMultibounceCells");
+
+            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, update_multibounce_cells_kernel_);
+            generateDispatch(hash_grid_cache_.radiance_cache_visibility_count_buffer1_, num_threads[0]);
+
+            gfxCommandBindKernel(gfx_, update_multibounce_cells_kernel_);
+            gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+        }
+
+        // Resolve first bounce cells into screen probes
+        {
+            TimedSection const timed_section(*this, "ResolveCells");
+
+            uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, resolve_cells_kernel_);
+            generateDispatch(options_.gi1_use_multibounce
+                                 ? hash_grid_cache_.radiance_cache_resolve_count_buffer_
+                                 : hash_grid_cache_.radiance_cache_visibility_ray_count_buffer_,
+                num_threads[0]);
+
+            gfxCommandBindKernel(gfx_, resolve_cells_kernel_);
+            gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+        }
+
     }
 
-    // Update our tiles using the result of the raytracing
+    if (options.gi1_rc_fallback)
     {
-        TimedSection const timed_section(*this, "UpdateRadianceCache");
-
-        gfxCommandBindKernel(gfx_, generate_update_tiles_dispatch_kernel_);
-        gfxCommandDispatch(gfx_, 1, 1, 1);
-
-        gfxCommandBindKernel(gfx_, update_tiles_kernel_);
-        gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
-    }
-
-    // Resolve bounce 1 cells into first bounce cells using last frame
-    if (options.gi1_use_multibounce)
-    {
-        TimedSection const timed_section(*this, "UpdateMultibounceCells");
-
-        uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, update_multibounce_cells_kernel_);
-        generateDispatch(hash_grid_cache_.radiance_cache_visibility_count_buffer1_, num_threads[0]);
-
-        gfxCommandBindKernel(gfx_, update_multibounce_cells_kernel_);
-        gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
-    }
-
-    // Resolve first bounce cells into screen probes
-    {
-        TimedSection const timed_section(*this, "ResolveCells");
-
-        uint32_t const *num_threads = gfxKernelGetNumThreads(gfx_, resolve_cells_kernel_);
-        generateDispatch(options_.gi1_use_multibounce
-                             ? hash_grid_cache_.radiance_cache_resolve_count_buffer_
-                             : hash_grid_cache_.radiance_cache_visibility_ray_count_buffer_,
-            num_threads[0]);
-
-        gfxCommandBindKernel(gfx_, resolve_cells_kernel_);
+        TimedSection const timed_section(*this, "CombineRCFallback");
+        generateDispatch(rc_count_, 64);
+        gfxCommandBindKernel(gfx_, rc_combine_);
         gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
     }
 
@@ -2636,6 +3530,10 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDispatch(gfx_, num_groups_x, num_groups_y, 1);
     }
 
+    }
+
+    if (!options.gi1_hddagi && (!options.gi1_split_hh1 || options.gi1_hh1_reflections) && options.gi1_mirror != 1)
+    {
     // Ray traced reflections for surface with roughness under gi1_glossy_reflections_low_roughness_threshold
     if (options_.gi1_disable_specular_materials)
     {
@@ -2643,6 +3541,16 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
     }
     else
     {
+        if (sharc_stats_ && frame_index == 192)
+        {
+            auto readback = gfxCreateBuffer<uint32_t>(gfx_, 1, nullptr, kGfxCpuAccess_Read);
+            gfxCommandCopyBuffer(gfx_, readback, glossy_reflections_.rt_sample_count_buffer_);
+            gfxFinish(gfx_);
+            if (auto const *v = gfxBufferGetData<uint32_t>(gfx_, readback))
+                GFX_PRINTLN("SHARC reflection queue %u", v[0]);
+            gfxDestroyBuffer(gfx_, readback);
+        }
+        if (options.gi1_hybrid_reflections) buildSsrPyramid(capsaicin);
         TimedSection const timed_section(*this, "TraceReflections");
 
         gfxProgramSetParameter(gfx_, gi1_program_, "g_TextureSampler", capsaicin.getAnisotropicSampler());
@@ -2866,6 +3774,18 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDispatch(gfx_, num_groups_x, num_groups_y, 1);
     }
 
+#ifdef GI1_NRD_SDK
+    if (!options_.gi1_disable_specular_materials && options.gi1_reflection_reblur && reblur_kernels_[0] &&
+        reblur_kernels_[1])
+    {
+        if (!renderReblurReflections(capsaicin, needs_recompile))
+        {
+            GFX_PRINTLN("ReBLUR reflections failed, returning to the GI-1 denoiser.");
+            capsaicin.setOption<uint32_t>("gi1_reflection_reblur", 0u);
+        }
+    }
+    else
+#endif
     // No denoiser
     if (!options_.gi1_disable_specular_materials && options.gi1_glossy_reflections_denoiser_mode == 2)
     {
@@ -2879,6 +3799,10 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDispatch(gfx_, num_groups_x, num_groups_y, 1);
     }
 
+    } // Native reflections. HH1 resolves glossy from C0, cone specular from all cascades.
+
+    if (!options.gi1_split_rc || options.gi1_split_gather)
+    {
     // Reproject the previous frame's global illumination
     {
         TimedSection const timed_section(*this, "ReprojectGI");
@@ -2927,6 +3851,16 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
     }
 
     gfxProgramSetParameter(gfx_, gi1_program_, "g_IrradianceBuffer", irradiance_buffer_);
+
+    }
+    // GI-1's screen probes in our pipeline: CORTAO over their filtered gather.
+    // GI-1's screen probes or Split RC in our pipeline: CORTAO's occlusion over their filtered
+    // gather only if asked; their rays already hold the contact occlusion.
+    if ((options.gi1_screen_probes || options.gi1_split_ours) && options.gi1_cortao && options.gi1_cortao_probe_ao)
+        renderCortao(capsaicin, true);
+    if (!oursHits()) releaseProbes();
+
+    }
 
     // Finally, we can resolve the filtered lighting with the per-pixel material details
     {
@@ -3086,6 +4020,25 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDraw(gfx_, 3);
     }
 
+    if (validation)
+    {
+        if (frame_index == 16 || frame_index == 32)
+        {
+            auto readback = gfxCreateBuffer<uint32_t>(gfx_,32,nullptr,kGfxCpuAccess_Read);
+            gfxCommandCopyBuffer(gfx_,readback,validation);
+            gfxFinish(gfx_);
+            auto const *v = gfxBufferGetData<uint32_t>(gfx_,readback);
+            for (uint32_t i=0; i<4; ++i,v+=8)
+            {
+                if (compareBricks)
+                    GFX_PRINTLN("Bricks %u pass %u rays %u missed %u extra %u otherBrick %u distance %u gridHits %u",frame_index,i,v[0],v[1],v[2],v[3],v[4],v[5]);
+                else
+                    GFX_PRINTLN("SW validation %u pass %u rays %u missed %u extra %u differentId %u face %u distance %u bary %u",frame_index,i,v[0],v[1],v[2],v[3],v[4],v[5],v[6]);
+            }
+            gfxDestroyBuffer(gfx_,readback);
+        }
+        gfxDestroyBuffer(gfx_,validation);
+    }
     // Release our constant buffers
     gfxDestroyBuffer(gfx_, gi1_constants);
     gfxDestroyBuffer(gfx_, screen_probes_constants);
@@ -3104,6 +4057,37 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
 
 void GI1::terminate() noexcept
 {
+#ifdef GI1_NRD_SDK
+    releaseNrd();
+    gfxDestroyKernel(gfx_, nrd_unpack_);
+    nrd_unpack_ = {};
+    for (auto &kernel : reblur_kernels_)
+    {
+        gfxDestroyKernel(gfx_, kernel);
+        kernel = {};
+    }
+#endif
+    releaseProbes();
+    releaseCortao();
+    gfxDestroyBuffer(gfx_, gi_sun_);
+    gi_sun_ = {};
+    for (auto kernel : {&sharc_trace_, &sharc_update_, &sharc_resolve_, &sharc_query_, &sharc_screen_, &sharc_args_, &sharc_march_diffuse_, &sharc_march_specular_, &acs_depth_kernel_, &gi_sun_extract_, &probe_scroll_, &probe_trace_, &probe_blend_, &split_sharc_update_})
+    {
+        gfxDestroyKernel(gfx_, *kernel);
+        *kernel = {};
+    }
+    for (auto buffer : {&sharc_keys_, &sharc_accum_, &sharc_data_, &sharc_hits_, &sharc_stats_, &sharc_list_, &sharc_list_count_, &sharc_resume_, &sharc_dirs_})
+    {
+        gfxDestroyBuffer(gfx_, *buffer);
+        *buffer = {};
+    }
+    gfxDestroyTexture(gfx_, acs_depth_half_);
+    gfxDestroyTexture(gfx_, acs_depth_quarter_);
+    acs_depth_half_ = {};
+    acs_depth_quarter_ = {};
+#ifdef GI1_BRIXELIZER_SDK
+    releaseBrixelizer();
+#endif
     gfxDestroyTexture(gfx_, depth_buffer_);
     gfxDestroyTexture(gfx_, irradiance_buffer_);
     gfxDestroyBuffer(gfx_, draw_command_buffer_);
@@ -3130,6 +4114,29 @@ void GI1::terminate() noexcept
     gfxDestroyKernel(gfx_, spawn_screen_probes_kernel_);
     gfxDestroyKernel(gfx_, compact_screen_probes_kernel_);
     gfxDestroyKernel(gfx_, patch_screen_probes_kernel_);
+    releaseCascades();
+    gfxDestroyBuffer(gfx_, sw_nodes_);
+    gfxDestroyBuffer(gfx_, sw_triangles_);
+    sw_nodes_ = {};
+    sw_triangles_ = {};
+    for (auto &kernel : hddaPass_)
+    {
+        gfxDestroyKernel(gfx_, kernel);
+        kernel = {};
+    }
+    releaseGodot45();
+    for (auto &kernel : split_kernels_)
+    {
+        gfxDestroyKernel(gfx_, kernel);
+        kernel = {};
+    }
+    gfxDestroyKernel(gfx_, rc_fallback_);
+    gfxDestroyKernel(gfx_, rc_combine_);
+    rc_fallback_ = rc_combine_ = {};
+    gfxDestroyKernel(gfx_, rc_prepare_);
+    gfxDestroyKernel(gfx_, rc_reduce_);
+    gfxDestroyKernel(gfx_, rc_trace_);
+    gfxDestroyKernel(gfx_, rc_resolve_);
     gfxDestroyKernel(gfx_, sample_screen_probes_kernel_);
     gfxDestroyKernel(gfx_, populate_screen_probes_kernel_);
     gfxDestroyKernel(gfx_, blend_screen_probes_kernel_);
@@ -3158,6 +4165,10 @@ void GI1::terminate() noexcept
     gfxDestroyKernel(gfx_, resample_reservoirs_kernel_);
 
     gfxDestroyKernel(gfx_, trace_reflections_kernel_);
+    gfxDestroyKernel(gfx_, ssr_depth_kernel_);
+    ssr_depth_kernel_ = {};
+    gfxDestroyTexture(gfx_, ssr_depth_);
+    ssr_depth_ = {};
     for (auto const &resolve_reflections_kernel : resolve_reflections_kernels_)
     {
         gfxDestroyKernel(gfx_, resolve_reflections_kernel);
@@ -3185,83 +4196,725 @@ void GI1::terminate() noexcept
     generate_multibounce_reservoirs_kernel_ = {};
 }
 
+void GI1::releaseCascades() noexcept
+{
+    auto release = [this](GfxTexture &tex) {
+        gfxDestroyTexture(gfx_, tex);
+        tex = {};
+    };
+    auto releaseBuffer = [this](GfxBuffer &b) {
+        gfxDestroyBuffer(gfx_, b);
+        b = {};
+    };
+    releaseBuffer(hddaTriangles_);
+    releaseBuffer(hddaVoxels_);
+    releaseBuffer(hddaBlocks_);
+    releaseBuffer(hddaRegions_);
+    releaseBuffer(hddaVisibility_);
+    releaseBuffer(hddaLighting_);
+    release(sdfField_);
+    for (auto &seed : sdfSeeds_) releaseBuffer(seed);
+    releaseBuffer(hddaCache_);
+    releaseBuffer(hddaHistory_);
+    releaseBuffer(hddaSum_);
+    releaseBuffer(hddaKeys_);
+    release(hddaDiffuse_);
+    release(hddaSpecular_);
+    hddaFrame_ = 0;
+    releaseBuffer(split_hits_);
+    for (auto &age : split_age_) releaseBuffer(age);
+    releaseBuffer(split_counts_);
+    releaseBuffer(split_frame_);
+    releaseBuffer(sparse_positions_);
+    releaseBuffer(sparse_fluence_);
+    releaseBuffer(split_merged_);
+    releaseBuffer(split_cm1_);
+    releaseBuffer(split_pixels_);
+    releaseBuffer(split_stats_);
+    releaseBuffer(split_estimator_[0]);
+    releaseBuffer(split_estimator_[1]);
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        releaseBuffer(split_nodes_[i]);
+        releaseBuffer(split_table_[i]);
+        releaseBuffer(split_history_[i]);
+        releaseBuffer(split_hh_[i]);
+        releaseBuffer(split_display_[i]);
+    }
+    release(split_irr_);
+    gfxDestroyBuffer(gfx_, rc_list_);
+    gfxDestroyBuffer(gfx_, rc_count_);
+    rc_list_ = rc_count_ = {};
+    release(rc_light_);
+    release(rc_depth_);
+    for (uint32_t i = 0; i < rc_levels; ++i)
+    {
+        release(rc_bounds_[i]);
+        release(rc_atlas_[i]);
+        release(rc_distance_[i]);
+    }
+}
+
+// The hybrid screen tracer's depth pyramid, with last frame's light at level zero.
+void GI1::buildSsrPyramid(CapsaicinInternal const &capsaicin) noexcept
+{
+    if (!ssr_depth_kernel_) return;
+    TimedSection const timed(*this, "HybridDepthPyramid");
+    uint2 const render_dimensions = capsaicin.getRenderDimensions();
+    uint32_t const width = render_dimensions.x + std::max(1u, render_dimensions.x >> 1);
+    if (ssr_depth_.getWidth() != width || ssr_depth_.getHeight() != render_dimensions.y)
+    {
+        gfxDestroyTexture(gfx_, ssr_depth_);
+        ssr_depth_ = gfxCreateTexture2D(gfx_, width, render_dimensions.y, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, nullptr,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    }
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_SsrDebug", options_.gi1_hybrid_debug);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_SsrThickness", options_.gi1_hybrid_thickness);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_SsrWrite", ssr_depth_);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_SsrDepth", ssr_depth_);
+    for (uint32_t i = 0; i < 7; ++i)
+    {
+        gfxProgramSetParameter(gfx_, gi1_program_, "g_SsrLevel", i);
+        gfxCommandBindKernel(gfx_, ssr_depth_kernel_);
+        gfxCommandDispatch(gfx_, (std::max(1u, render_dimensions.x >> i) + 7) / 8,
+            (std::max(1u, render_dimensions.y >> i) + 7) / 8, 1);
+    }
+}
+
+// SHaRC's hash grid, made and bound on first use. True when it was just made, and so is empty.
+bool GI1::sharcCache() noexcept
+{
+    constexpr uint32_t entries = 1u << 21;
+    bool made = false;
+    if (!sharc_keys_)
+    {
+        sharc_keys_ = gfxCreateBuffer<uint64_t>(gfx_, entries);
+        sharc_accum_ = gfxCreateBuffer<uint4>(gfx_, entries);
+        sharc_data_ = gfxCreateBuffer<uint4>(gfx_, entries);
+        if (GetEnvironmentVariableA("GI1_VALIDATE_SHARC", nullptr, 0))
+            sharc_stats_ = gfxCreateBuffer<uint32_t>(gfx_, 3);
+        gfxCommandClearBuffer(gfx_, sharc_keys_);
+        gfxCommandClearBuffer(gfx_, sharc_accum_);
+        gfxCommandClearBuffer(gfx_, sharc_data_);
+        made = true;
+    }
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_SharcKeys", sharc_keys_);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_SharcAccum", sharc_accum_);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_SharcData", sharc_data_);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_SharcRate", options_.gi1_sharc_rate);
+    gfxProgramSetParameter(gfx_, gi1_program_, "g_SharcScale", options_.gi1_sharc_scale);
+    return made;
+}
+
+void GI1::traceSharc(bool reset, uint32_t frame, uint32_t rays) noexcept
+{
+    constexpr uint32_t entries = 1u << 21;
+    if (!rays) rays = screen_probes_.max_ray_count;
+    if (sharcCache()) reset = true;
+    if (sharc_hits_.getCount() != rays)
+    {
+        gfxDestroyBuffer(gfx_, sharc_hits_);
+        gfxDestroyBuffer(gfx_, sharc_dirs_);
+        sharc_hits_ = gfxCreateBuffer<uint4>(gfx_, rays);
+        sharc_dirs_ = gfxCreateBuffer<uint32_t>(gfx_, rays);
+        reset = true;
+    }
+    if (sharc_screen_ && sharc_list_.getCount() != 3 * rays)
+    {
+        // World, diffuse and specular lists, one after another.
+        gfxDestroyBuffer(gfx_, sharc_list_);
+        gfxDestroyBuffer(gfx_, sharc_resume_);
+        sharc_list_ = gfxCreateBuffer<uint32_t>(gfx_, 3 * rays);
+        sharc_resume_ = gfxCreateBuffer<float>(gfx_, rays);
+        if (!sharc_list_count_) sharc_list_count_ = gfxCreateBuffer<uint32_t>(gfx_, 3);
+    }
+    // With the probes feeding the cache, their rays wrote this frame's samples before this runs.
+    if (reset && !sharcHits())
+    {
+        gfxCommandClearBuffer(gfx_, sharc_keys_);
+        gfxCommandClearBuffer(gfx_, sharc_accum_);
+        gfxCommandClearBuffer(gfx_, sharc_data_);
+    }
+    auto bind = [this](char const *name, auto const &v) { gfxProgramSetParameter(gfx_, gi1_program_, name, v); };
+    bind("g_SharcHits", sharc_hits_);
+    bind("g_SharcDirs", sharc_dirs_);
+    bind("g_SharcRate", options_.gi1_sharc_rate);
+    if (sharc_stats_)
+    {
+        gfxCommandClearBuffer(gfx_, sharc_stats_);
+        bind("g_SharcStats", sharc_stats_);
+    }
+    // gfx inserts UAV barriers on repeated writes between these dispatches.
+    auto run = [this](GfxKernel kernel, uint32_t count) {
+        gfxCommandBindKernel(gfx_, kernel);
+        uint32_t const groups = (count + 63) / 64;
+        if (groups <= 65535) gfxCommandDispatch(gfx_, groups, 1, 1);
+        else gfxCommandDispatch(gfx_, 32768, (groups + 32767) / 32768, 1);
+    };
+    if (sharc_screen_)
+    {
+        bind("g_SharcList", sharc_list_);
+        bind("g_SharcListCount", sharc_list_count_);
+        bind("g_SharcResume", sharc_resume_);
+        bind("g_DispatchCommandBuffer", dispatch_command_buffer_);
+        // Dispatch a kernel over one of the lists the screen passes build.
+        auto overList = [&](GfxKernel kernel, uint32_t list) {
+            bind("g_SharcArgsList", list);
+            gfxCommandBindKernel(gfx_, sharc_args_);
+            gfxCommandDispatch(gfx_, 1, 1, 1);
+            gfxCommandBindKernel(gfx_, kernel);
+            gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
+        };
+        {
+            // The depth the marches read, at the diffuse and reflection ray rates.
+            TimedSection const timer(*this, "SHARC Depth");
+            uint32_t const w = (dims_.x + 1) / 2;
+            if (acs_depth_half_.getWidth() != w || acs_depth_half_.getHeight() != dims_.y)
+            {
+                gfxDestroyTexture(gfx_, acs_depth_half_);
+                gfxDestroyTexture(gfx_, acs_depth_quarter_);
+                acs_depth_half_ = gfxCreateTexture2D(gfx_, w, dims_.y, DXGI_FORMAT_R32_FLOAT);
+                acs_depth_quarter_ = gfxCreateTexture2D(gfx_, w, (dims_.y + 1) / 2, DXGI_FORMAT_R32_FLOAT);
+            }
+            gfxProgramSetParameter(gfx_, gi1_program_, "g_AcsDepthHalf", acs_depth_half_);
+            gfxProgramSetParameter(gfx_, gi1_program_, "g_AcsDepthQuarter", acs_depth_quarter_);
+            gfxCommandBindKernel(gfx_, acs_depth_kernel_);
+            gfxCommandDispatch(gfx_, (w + 7) / 8, (dims_.y + 7) / 8, 1);
+        }
+        {
+            TimedSection const timer(*this, "SHARC Screen");
+            gfxCommandClearBuffer(gfx_, sharc_list_count_);
+            run(sharc_screen_, rays);
+        }
+        {
+            TimedSection const timer(*this, "SHARC March Diffuse");
+            overList(sharc_march_diffuse_, 1);
+        }
+        {
+            TimedSection const timer(*this, "SHARC March Specular");
+            overList(sharc_march_specular_, 2);
+        }
+        TimedSection const timer(*this, "SHARC Intersect");
+        overList(sharc_trace_, 0);
+    }
+    else
+    {
+        TimedSection const timer(*this, "SHARC Intersect");
+        run(sharc_trace_, rays);
+    }
+    if (!godotCache() && (!probesCache() || sharcHits()))
+    {
+        if (!sharcHits())
+        {
+            TimedSection const timer(*this, "SHARC Update");
+            run(sharc_update_, rays);
+        }
+        TimedSection const timer(*this, "SHARC Resolve");
+        run(sharc_resolve_, entries);
+    }
+    {
+        TimedSection const timer(*this, "SHARC Query");
+        run(sharc_query_, rays);
+    }
+    if (sharc_stats_ && (frame == 32 || frame == 192))
+    {
+        auto readback = gfxCreateBuffer<uint32_t>(gfx_, 3, nullptr, kGfxCpuAccess_Read);
+        gfxCommandCopyBuffer(gfx_, readback, sharc_stats_);
+        gfxFinish(gfx_);
+        if (auto const *v = gfxBufferGetData<uint32_t>(gfx_, readback))
+            GFX_PRINTLN("SHARC frame %u, updates %u, eligible %u, hits %u", frame, v[0], v[1], v[2]);
+        gfxDestroyBuffer(gfx_, readback);
+    }
+}
+
+void GI1::buildSDFTraceField(CapsaicinInternal &cap) noexcept
+{
+    TimedSection const timer(*this, "SDFTraceField");
+    renderHDDA(cap, uint2(0));
+}
+
+void GI1::renderHDDA(CapsaicinInternal &cap, uint2 size) noexcept
+{
+    // GI-1's software tracer reuses the SDFGI field and skips the probes and the resolve. ReBLUR with
+    // Godot's probes keeps the probes and skips the resolve.
+    bool const probesOnly = godotCache();
+    bool const fieldOnly = options_.gi1_sdf_trace && !probesOnly;
+    bool const sdf = options_.gi1_sdfgi || fieldOnly || probesOnly;
+    bool const godot = sdf && !options_.gi1_sdfgi_legacy;
+    uint32_t const height = godot ? 128 : 64, rows = height / 8 + 1;
+    uint32_t const cells = 4 * 128 * height * 128, probes = 4 * 17 * rows * 17, rays = probes * 64;
+    bool const geometry = !hddaTriangles_ || cap.getSceneUpdated() || cap.getInstancesUpdated() ||
+        cap.getMeshesUpdated() || cap.getTransformsUpdated();
+    if (!hddaTriangles_ || cap.getSceneUpdated() || cap.getInstancesUpdated() || cap.getMeshesUpdated())
+    {
+        std::vector<uint2> triangles;
+        for (auto id : cap.getInstanceIdData())
+        {
+            auto const &inst = cap.getInstanceData()[id];
+            for (uint32_t t = 0; t < inst.index_count / 3; ++t) triangles.emplace_back(id, t);
+        }
+        gfxDestroyBuffer(gfx_, hddaTriangles_);
+        hddaTriangles_ = gfxCreateBuffer<uint2>(gfx_, uint32_t(triangles.size()), triangles.data());
+    }
+    if (!hddaVoxels_)
+    {
+        hddaVoxels_ = gfxCreateBuffer<uint32_t>(gfx_, cells);
+        hddaRegions_ = gfxCreateBuffer<uint32_t>(gfx_, godot ? cells : cells / 512);
+        hddaBlocks_ = gfxCreateBuffer<uint2>(gfx_, godot ? cells : cells / 64);
+        hddaVisibility_ = gfxCreateBuffer<uint32_t>(gfx_, cells);
+        hddaLighting_ = gfxCreateBuffer<uint2>(gfx_, cells);
+        if (sdf)
+        {
+            for (auto &seed : sdfSeeds_) seed = gfxCreateBuffer<uint32_t>(gfx_, cells);
+            sdfField_ = gfxCreateTexture3D(gfx_, 128, height, 512, DXGI_FORMAT_R16_FLOAT, 1, nullptr,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        }
+        else hddaCache_ = gfxCreateBuffer<uint32_t>(gfx_, rays * 8);
+        uint32_t const bins = godot ? probes * 16 : sdf ? probes * 9 : rays;
+        hddaHistory_ = gfxCreateBuffer<uint2>(gfx_, bins * (godot ? 30 : 8));
+        hddaSum_ = gfxCreateBuffer<float4>(gfx_, bins);
+        hddaKeys_ = gfxCreateBuffer<uint2>(gfx_, probes);
+        for (auto target : {&hddaDiffuse_, &hddaSpecular_})
+            *target = gfxCreateTexture2D(gfx_, godot ? 136 : 170, rows * 17 * 4 * (godot ? 8 : 10), DXGI_FORMAT_R16G16B16A16_FLOAT,
+                1, nullptr, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    }
+    if (geometry || cap.getEnvironmentMapUpdated())
+    {
+        gfxCommandClearBuffer(gfx_, hddaKeys_);
+        gfxCommandClearTexture(gfx_, hddaDiffuse_);
+        hddaFrame_ = 0;
+    }
+    auto bind = [this](char const *name, auto const &v) { gfxProgramSetParameter(gfx_, gi1_program_, name, v); };
+    auto run = [this](uint32_t pass, uint32_t x, uint32_t y, uint32_t z) {
+        gfxCommandBindKernel(gfx_, hddaPass_[pass]);
+        gfxCommandDispatch(gfx_, x, y, z);
+    };
+    uint32_t dirty = 0;
+    float4 shift[4] {};
+    for (uint32_t c = 0; c < 4; ++c)
+    {
+        float const step = options_.gi1_hdda_cell * float(8u << c);
+        float3 origin = glm::floor(float3(cap.getCamera().eye) / step);
+        if (godot)
+        {
+            float3 const cell = glm::floor(float3(cap.getCamera().eye) * float3(1, 1.5F, 1) * 8.0F / step);
+            origin = geometry ? glm::floor((cell + 4.0F) / 8.0F) : hddaOrigin_[c];
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                float const delta = cell[axis] - origin[axis] * 8;
+                if (std::abs(delta) > 4) origin[axis] += std::copysign(std::ceil((std::abs(delta) - 4) / 8), delta);
+            }
+        }
+        if (geometry || origin != hddaOrigin_[c]) dirty |= 1u << c;
+        shift[c] = float4(geometry ? float3(32) : origin - hddaOrigin_[c], 0);
+        hddaOrigin_[c] = origin;
+    }
+    uint32_t const count = hddaTriangles_.getCount();
+    struct HDParams
+    {
+        uint32_t count, dirty, frame, debugView;
+        float4 cell, scroll[4], origin[4];
+    };
+    auto params = cap.allocateConstantBuffer<HDParams>(1);
+    *gfxBufferGetData<HDParams>(gfx_, params) = {count, dirty, hddaFrame_, options_.gi1_hdda_debug,
+        float4(options_.gi1_hdda_cell), {shift[0], shift[1], shift[2], shift[3]},
+        {float4(hddaOrigin_[0], 0), float4(hddaOrigin_[1], 0), float4(hddaOrigin_[2], 0), float4(hddaOrigin_[3], 0)}};
+    bind("g_HD", params);
+    bind("g_HDTriangles", hddaTriangles_);
+    bind("g_HDVoxels", hddaVoxels_);
+    bind("g_HDRegions", hddaRegions_);
+    bind("g_HDBlocks", hddaBlocks_);
+    bind("g_HDVisibility", hddaVisibility_);
+    bind("g_HDLighting", hddaLighting_);
+    if (sdf)
+    {
+        bind("g_SDFField", sdfField_);
+        bind("g_SDFWrite", sdfField_);
+        bind("g_SDFNearest", sdfSeeds_[1]);
+    }
+    else bind("g_HDCache", hddaCache_);
+    bind("g_HDHistory", hddaHistory_);
+    bind("g_HDSum", hddaSum_);
+    bind("g_HDKeys", hddaKeys_);
+    bind("g_HDDiffuse", hddaDiffuse_);
+    bind("g_HDWriteDiffuse", hddaDiffuse_);
+    bind("g_HDSpecular", hddaSpecular_);
+    bind("g_HDWriteSpecular", hddaSpecular_);
+    if (dirty)
+    {
+        TimedSection const timer(*this, sdf ? "SDFVoxelize" : "HDDAVoxelize");
+        if (!sdf) gfxCommandClearBuffer(gfx_, hddaCache_);
+        run(0, height * 64, 4, 1);
+        if (count) run(1, std::min(65535u, (count + 63) / 64), 4, (count + 4194239) / 4194240);
+        if (godot)
+        {
+            if (options_.gi1_sdfgi_occlusion && !fieldOnly) run(2, 17, 17, 68);
+            if (hddaFrame_ && !geometry) run(9, 17, 17, 51);
+        }
+        else run(2, 16, 8, 64);
+    }
+    {
+        if (sdf && dirty)
+        {
+            TimedSection const timer(*this, "SDFJumpFlood");
+            bind("g_SDFDst", sdfSeeds_[0]);
+            run(7, 16, height / 8, 128);
+            for (uint32_t i = 0; i < 7; ++i)
+            {
+                bind("g_SDFStride", 64u >> i);
+                bind("g_SDFSrc", sdfSeeds_[i & 1]);
+                bind("g_SDFDst", sdfSeeds_[1 - (i & 1)]);
+                run(8, 16, height / 8, 128);
+            }
+        }
+    }
+    if (fieldOnly)
+    {
+        ++hddaFrame_;
+        return;
+    }
+    {
+        TimedSection const timer(*this, sdf ? "SDFLightVoxels" : "HDDALightVoxels");
+        run(6, height * 64, 4, 1);
+    }
+    {
+        TimedSection const timer(*this, sdf ? "SDFIntegrate" : "HDDAIntegrate");
+        run(3, 17, rows, 68);
+    }
+    {
+        TimedSection const timer(*this, sdf ? "SDFFilter" : "HDDAFilter");
+        run(4, 17, rows, 68);
+    }
+    if (!probesOnly)
+    {
+        TimedSection const timer(*this, sdf ? "SDFResolve" : "HDDAResolve");
+        run(5, (size.x + 7) / 8, (size.y + 7) / 8, 1);
+    }
+    ++hddaFrame_;
+}
+
+void GI1::traceSplit(uint2 size) noexcept
+{
+    // Off-screen hit probes can exceed the Sponza preset's top pool at 6 cm.
+    uint32_t const top = options_.gi1_use_multibounce && options_.gi1_split_spacing < 0.09F ? 4096 : 2048;
+    uint32_t const capacity = 131072 + 32768 + 8192 + top;
+    bool const hh = options_.gi1_split_hh1;
+    uint32_t const directions = hh ? 7u << 20 : 3 * (1u << 22) + top * 2048;
+    uint32_t const stride = options_.gi1_split_stride;
+    uint32_t const secondaryStride = hh || stride == 1 ? stride : stride * 2;
+    uint2 const hitSize = (size + secondaryStride - 1u) / secondaryStride;
+    bool const bounce = options_.gi1_use_multibounce;
+    // In our pipeline the world probes carry the further bounces, so Split RC's own secondary
+    // cache is neither allocated nor traced (its buffers stay bound for the shaders).
+    bool const secondary = bounce && !(options_.gi1_split_ours && probesCache());
+    bool const sparse = options_.gi1_sparse_rc;
+    if (bounce && split_hits_.getCount() != hitSize.x * hitSize.y)
+    {
+        gfxDestroyBuffer(gfx_, split_hits_);
+        split_hits_ = gfxCreateBuffer<uint4>(gfx_, hitSize.x * hitSize.y);
+        gfxCommandClearBuffer(gfx_, split_hits_);
+    }
+    if (!split_counts_)
+    {
+        split_counts_ = gfxCreateBuffer<uint32_t>(gfx_, 8);
+        if (sparse)
+        {
+            sparse_positions_ = gfxCreateBuffer<uint4>(gfx_, capacity);
+            // Finish each level's merge before reusing its interval buffer.
+            sparse_fluence_ = gfxCreateBuffer<uint2>(gfx_, 1u << 22);
+        }
+        else split_frame_ = gfxCreateBuffer<uint4>(gfx_, directions);
+        split_merged_ = gfxCreateBuffer<uint2>(gfx_, 1u << 23);
+        for (uint32_t i = 0; i < (sparse ? 1u : 2u); ++i)
+        {
+            if (bounce)
+            {
+                split_age_[i] = gfxCreateBuffer<uint32_t>(gfx_, 131072);
+                gfxCommandClearBuffer(gfx_, split_age_[i]);
+            }
+            if (hh) split_display_[i] = gfxCreateBuffer<uint2>(gfx_, 1u << 22);
+            if (options_.gi1_split_adaptive)
+            {
+                struct Estimator { float fast[2], slow[2], var[2], boost, count, change, pad; };
+                split_estimator_[i] = gfxCreateBuffer<Estimator>(gfx_, capacity);
+                gfxCommandClearBuffer(gfx_, split_estimator_[i]);
+            }
+            split_table_[i] = gfxCreateBuffer<uint2>(gfx_, capacity * 4);
+            split_nodes_[i] = gfxCreateBuffer<uint4>(gfx_, capacity);
+            struct History { uint32_t rg, bt, weight; };
+            if (!sparse) split_history_[i] = gfxCreateBuffer<History>(gfx_, directions);
+            gfxCommandClearBuffer(gfx_, split_table_[i]);
+        }
+        if (options_.gi1_split_budget) split_pixels_ = gfxCreateBuffer<uint32_t>(gfx_, 131072);
+        if (options_.gi1_split_adaptive) split_stats_ = gfxCreateBuffer<uint4>(gfx_, capacity);
+        if (!options_.gi1_split_gather || bounce)
+            split_irr_ = gfxCreateTexture2D(gfx_, 4096, 2048, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, nullptr,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    }
+    uint32_t const a = sparse ? 0 : split_index_, b = 1 - a;
+    split_index_ = b;
+    auto bind = [this](char const *name, auto const &v) { gfxProgramSetParameter(gfx_, gi1_program_, name, v); };
+    if (hh)
+    {
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            uint32_t const step = 4u >> i;
+            uint2 const dim = (size + step - 1u) / step;
+            uint32_t const count = dim.x * dim.y * 4;
+            if (split_hh_[i].getCount() != count)
+            {
+                gfxDestroyBuffer(gfx_, split_hh_[i]);
+                split_hh_[i] = gfxCreateBuffer<float4>(gfx_, count);
+            }
+        }
+        bind("g_HHQuarter", split_hh_[0]);
+        bind("g_HHHalf", split_hh_[1]);
+        bind("g_HHDisplay", split_display_[a]);
+        bind("g_HHPrevious", split_display_[b]);
+    }
+    uint32_t const rays = hh && stride == 2 ? options_.gi1_hh1_rays_per_8 : 2u;
+    uint32_t const slices = (rays + 1) / 2;
+    if (hh) bind("g_HHRaysPerEight", rays);
+    bind("g_SplitTop", top);
+    bind("g_SplitStride", stride);
+    if (bounce)
+    {
+        bind("g_SplitHits", split_hits_);
+        bind("g_SplitAge", split_age_[a]);
+        bind("g_SplitOldAge", split_age_[b]);
+    }
+    bind("g_SplitCounts", split_counts_);
+    bind("g_SplitSpacing", options_.gi1_split_spacing);
+    bind("g_SplitTable", split_table_[a]);
+    bind("g_SplitNodes", split_nodes_[a]);
+    if (sparse)
+    {
+        bind("g_SparsePositions", sparse_positions_);
+        bind("g_SparseFluence", sparse_fluence_);
+    }
+    else
+    {
+        bind("g_SplitOldTable", split_table_[b]);
+        bind("g_SplitOldNodes", split_nodes_[b]);
+        bind("g_SplitFrame", split_frame_);
+        bind("g_SplitHistory", split_history_[a]);
+        bind("g_SplitOldHistory", split_history_[b]);
+    }
+    bind("g_SplitMerged", split_merged_);
+    bool const cm1 = options_.gi1_split_cm1 > 0.0F;
+    bool const budget = options_.gi1_split_budget != 0;
+    bool const adaptive = options_.gi1_split_adaptive;
+    if (cm1)
+    {
+        if (split_cm1_.getCount() != size.x * size.y)
+        {
+            gfxDestroyBuffer(gfx_, split_cm1_);
+            split_cm1_ = gfxCreateBuffer<uint32_t>(gfx_, size.x * size.y);
+        }
+        bind("g_SplitCm1", options_.gi1_split_cm1);
+        bind("g_SplitCm1Mask", split_cm1_);
+    }
+    if (budget)
+    {
+        bind("g_SplitBudget", options_.gi1_split_budget);
+        bind("g_SplitPixels", split_pixels_);
+    }
+    if (adaptive)
+    {
+        bind("g_SplitStats", split_stats_);
+        bind("g_SplitEstimator", split_estimator_[a]);
+        bind("g_SplitOldEstimator", split_estimator_[b]);
+    }
+    if (split_irr_)
+    {
+        bind("g_SplitWriteIrr", split_irr_);
+        bind("g_SplitIrr", split_irr_);
+    }
+    auto run = [this, slices](uint32_t pass, uint32_t x, uint32_t y = 1) {
+        gfxCommandBindKernel(gfx_, split_kernels_[pass]);
+        gfxCommandDispatch(gfx_, x, y, pass == 0 || pass == 5 ? slices : 1);
+    };
+    uint32_t const x = (size.x + 7) / 8, y = (size.y + 7) / 8;
+    {
+        TimedSection const timer(*this, sparse ? "SparseAllocateAndAverage" : "SplitAllocateAndDistribute");
+        gfxCommandClearBuffer(gfx_, split_counts_);
+        gfxCommandClearBuffer(gfx_, split_table_[a]);
+        if (bounce) gfxCommandClearBuffer(gfx_, split_age_[a]);
+        if (budget) gfxCommandClearBuffer(gfx_, split_pixels_);
+        if (adaptive) gfxCommandClearBuffer(gfx_, split_stats_);
+        if (hh) run(0, (x + stride - 1) / stride, (y + stride - 1) / stride);
+        else run(0, x, y);
+        if (secondary)
+        {
+            run(10, (hitSize.x + 7) / 8, (hitSize.y + 7) / 8);
+            run(11, 2048);
+        }
+        for (uint32_t c = 0; c < 3; ++c)
+        {
+            bind("g_SplitLevel", c);
+            run(1, 2048u >> (2 * c));
+        }
+        if (sparse)
+        {
+            gfxCommandClearBuffer(gfx_, sparse_positions_);
+            run(14, x, y);
+            for (uint32_t c = 0; c < 3; ++c)
+            {
+                bind("g_SplitLevel", c);
+                run(16, 2048u >> (2 * c));
+            }
+        }
+        else
+        {
+            // One row clears 65536 bins. The shader skips rows outside active nodes.
+            run(13, 256, directions >> 16);
+            if (!hh)
+            {
+                if (budget)
+                {
+                    // Count candidate pixels, then fix each probe's firing chance.
+                    run(20, (x + stride - 1) / stride, (y + stride - 1) / stride);
+                    run(21, 2048);
+                }
+                run(2, (x + stride - 1) / stride, (y + stride - 1) / stride);
+                for (uint32_t c = 0; c < 3; ++c)
+                {
+                    bind("g_SplitLevel", c);
+                    run(3, 2048u >> (2 * c));
+                }
+                for (uint32_t c = 3; c > 0; --c)
+                {
+                    bind("g_SplitLevel", c);
+                    run(4, c == 3 ? top / 64 : 2048u >> (2 * c));
+                }
+            }
+        }
+    }
+    if (secondary)
+    {
+        TimedSection const timer(*this, "SplitSecondary");
+        run(12, (hitSize.x + 7) / 8, (hitSize.y + 7) / 8);
+    }
+    if (!sparse)
+    {
+        TimedSection const timer(*this, "SplitTraceAndDeposit");
+        run(5, (x + stride - 1) / stride, (y + stride - 1) / stride);
+        if (adaptive)
+        {
+            for (uint32_t c = 0; c < 3; ++c)
+            {
+                bind("g_SplitLevel", c);
+                run(22, 2048u >> (2 * c));
+            }
+        }
+    }
+    {
+        TimedSection const timer(*this, sparse ? "SparseTraceAndMerge" : "SplitMerge");
+        for (uint32_t c = 4; c-- > 0;)
+        {
+            bind("g_SplitLevel", c);
+            if (sparse) run(15, 1024, 64);
+            run(6, 1024, c == 3 ? top / 1024 : 128u >> (2 * c));
+        }
+    }
+    if (split_irr_)
+    {
+        TimedSection const timer(*this, sparse ? "SparseIrradianceAndGather" : "SplitIrradianceAndGather");
+        if (cm1) run(19, x, y);
+        run(7, 1024, 128);
+        if (hh)
+        {
+            run(17, (x + 3) / 4, (y + 3) / 4);
+            run(18, (x + 1) / 2, (y + 1) / 2);
+        }
+        if (!options_.gi1_split_gather) run(8, x, y);
+    }
+}
+
+void GI1::traceCascades(uint2 size, bool reset) noexcept
+{
+    TimedSection const timed_section(*this, "TraceScreenCascades");
+    if (rc_depth_.getWidth() != size.x || rc_depth_.getHeight() != size.y)
+    {
+        releaseCascades();
+        reset = true;
+        constexpr auto flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        rc_light_ = gfxCreateTexture2D(gfx_, size.x, size.y, DXGI_FORMAT_R16G16B16A16_FLOAT, rc_levels, nullptr, flags);
+        rc_depth_ = gfxCreateTexture2D(gfx_, size.x, size.y, DXGI_FORMAT_R32G32B32A32_FLOAT, rc_levels, nullptr, flags);
+        for (uint32_t i = 0; i < rc_levels; ++i)
+        {
+            uint32_t const stride = options_.gi1_rc_stride << i;
+            uint32_t const w = (size.x + stride - 1) / stride;
+            uint32_t const h = (size.y + stride - 1) / stride;
+            rc_bounds_[i] = gfxCreateTexture2D(gfx_, w, h, DXGI_FORMAT_R32G32_FLOAT, 1, nullptr, flags);
+            rc_atlas_[i] = gfxCreateTexture3D(gfx_, w, h, 32U << i, DXGI_FORMAT_R16G16B16A16_FLOAT, 1, nullptr, flags);
+            rc_distance_[i] = gfxCreateTexture3D(gfx_, w, h, 32U << i, DXGI_FORMAT_R16_FLOAT, 1, nullptr, flags);
+        }
+    }
+
+    auto bind = [this](char const *name, auto const &value) { gfxProgramSetParameter(gfx_, gi1_program_, name, value); };
+    auto run = [this](GfxKernel kernel, GfxTexture target, uint32_t z = 1) {
+        gfxCommandBindKernel(gfx_, kernel);
+        gfxCommandDispatch(gfx_, (target.getWidth() + 7) / 8, (target.getHeight() + 7) / 8, z);
+    };
+    if (options_.gi1_rc_fallback)
+    {
+        if (!rc_count_)
+        {
+            rc_count_ = gfxCreateBuffer<uint32_t>(gfx_, 1);
+            rc_list_ = gfxCreateBuffer<uint4>(gfx_, screen_probes_.max_ray_count);
+        }
+        gfxCommandClearBuffer(gfx_, rc_count_);
+        bind("g_RCCount", rc_count_);
+        bind("g_RCList", rc_list_);
+        bind("g_RCThreshold", options_.gi1_rc_threshold);
+        bind("g_RCFraction", options_.gi1_rc_fraction);
+    }
+    bind("g_RCReset", reset ? 1U : 0U);
+    bind("g_RCThickness", options_.gi1_rc_thickness);
+    bind("g_RCWriteLight", rc_light_);
+    bind("g_RCWriteDepth", rc_depth_);
+    run(rc_prepare_, rc_depth_);
+    gfxCommandGenerateMips(gfx_, rc_light_);
+    gfxCommandGenerateMips(gfx_, rc_depth_);
+    bind("g_RCLight", rc_light_);
+    bind("g_RCDepth", rc_depth_);
+    for (uint32_t i = 0; i < rc_levels; ++i)
+    {
+        bind("g_RCLevel", i);
+        bind("g_RCSource", i ? rc_bounds_[i - 1] : rc_depth_);
+        bind("g_RCWriteBounds", rc_bounds_[i]);
+        run(rc_reduce_, rc_bounds_[i]);
+    }
+    auto parent = [&](uint32_t i) {
+        bind("g_RCParentBounds", rc_bounds_[i]);
+        bind("g_RCParent", rc_atlas_[i]);
+        bind("g_RCParentDistance", rc_distance_[i]);
+    };
+    for (uint32_t i = rc_levels; i-- > 0;)
+    {
+        bind("g_RCLevel", i);
+        bind("g_RCHasParent", i + 1 < rc_levels ? 1U : 0U);
+        parent((i + 1) % rc_levels); // Unused, distinct SRV on the coarsest dispatch.
+        bind("g_RCBounds", rc_bounds_[i]);
+        bind("g_RCWriteAtlas", rc_atlas_[i]);
+        bind("g_RCWriteDistance", rc_distance_[i]);
+        run(rc_trace_, rc_bounds_[i], 8U << i);
+    }
+    parent(0);
+    gfxCommandBindKernel(gfx_, rc_resolve_);
+    gfxCommandDispatch(gfx_, (screen_probes_.max_ray_count + 63) / 64, 1, 1);
+}
+
 void GI1::renderGUI(CapsaicinInternal &capsaicin) const noexcept
 {
-    if (auto use_multibounce = capsaicin.getOption<bool>("gi1_use_multibounce");
-        ImGui::Checkbox("Use Multi Bounce", &use_multibounce))
-    {
-        capsaicin.setOption<bool>("gi1_use_multibounce", use_multibounce);
-    }
-    if (auto use_resampling = capsaicin.getOption<bool>("gi1_use_resampling");
-        ImGui::Checkbox("Use Resampling", &use_resampling))
-    {
-        capsaicin.setOption<bool>("gi1_use_resampling", use_resampling);
-    }
-    if (auto use_direct = capsaicin.getOption<bool>("gi1_use_direct_lighting");
-        ImGui::Checkbox("Use Direct Lighting", &use_direct))
-    {
-        capsaicin.setOption<bool>("gi1_use_direct_lighting", use_direct);
-    }
-    if (auto disable_albedo = capsaicin.getOption<bool>("gi1_disable_albedo_textures");
-        ImGui::Checkbox("Disable Albedo Textures", &disable_albedo))
-    {
-        capsaicin.setOption<bool>("gi1_disable_albedo_textures", disable_albedo);
-    }
-    if (auto disable_specular = capsaicin.getOption<bool>("gi1_disable_specular_materials");
-        ImGui::Checkbox("Disable Specular Materials", &disable_specular))
-    {
-        capsaicin.setOption<bool>("gi1_disable_specular_materials", disable_specular);
-    }
-
-    if (ImGui::CollapsingHeader("Hash Grid Cache", ImGuiTreeNodeFlags_None))
-    {
-        auto num_buckets =
-            static_cast<int32_t>(capsaicin.getOption<uint32_t>("gi1_hash_grid_cache_num_buckets"));
-        if (ImGui::SliderInt("Number of Buckets (1<<)", &num_buckets, 8, 16))
-        {
-            capsaicin.setOption<uint32_t>(
-                "gi1_hash_grid_cache_num_buckets", static_cast<uint32_t>(glm::clamp(num_buckets, 8, 16)));
-        }
-
-        auto num_tiles_per_bucket =
-            static_cast<int32_t>(capsaicin.getOption<uint32_t>("gi1_hash_grid_cache_num_tiles_per_bucket"));
-        if (ImGui::SliderInt("Number of Tiles per Bucket (1<<)", &num_tiles_per_bucket, 1, 8))
-        {
-            capsaicin.setOption<uint32_t>("gi1_hash_grid_cache_num_tiles_per_bucket",
-                static_cast<uint32_t>(glm::clamp(num_tiles_per_bucket, 1, 8)));
-        }
-
-        auto &debug_stats = capsaicin.getOption<bool>("gi1_hash_grid_cache_debug_stats");
-        ImGui::Checkbox("Debug Statistics", &debug_stats);
-        if (debug_stats && ImGui::CollapsingHeader("Hash Grid Cache", ImGuiTreeNodeFlags_DefaultOpen))
-        {
-            auto const &free_bucket_count          = hash_grid_cache_.debug_free_bucket_count_;
-            auto const &used_bucket_count          = hash_grid_cache_.debug_used_bucket_count_;
-            auto const &bucket_occupancy_histogram = hash_grid_cache_.debug_bucket_occupancy_histogram_;
-            auto const &bucket_overflow_histogram  = hash_grid_cache_.debug_bucket_overflow_histogram_;
-            auto const  total_memory_size_in_bytes = hash_grid_cache_.debug_total_memory_size_in_bytes_;
-
-            ImGui::PlotHistogram("Bucket Occupancy Histogram", bucket_occupancy_histogram.data(),
-                static_cast<int32_t>(bucket_occupancy_histogram.size()), 0, nullptr, FLT_MAX, FLT_MAX,
-                ImVec2(0.F, 64.F));
-
-            auto debug_max_bucket_overflow = static_cast<int32_t>(
-                capsaicin.getOption<uint32_t>("gi1_hash_grid_cache_debug_max_bucket_overflow"));
-            if (ImGui::SliderInt("Max overflow", &debug_max_bucket_overflow, 8, 256))
-            {
-                capsaicin.setOption<uint32_t>("gi1_hash_grid_cache_debug_max_bucket_overflow",
-                    static_cast<uint32_t>(glm::clamp(debug_max_bucket_overflow, 1, 1024)));
-            }
-
-            ImGui::PlotHistogram("Bucket Overflow Histogram", bucket_overflow_histogram.data(),
-                static_cast<int32_t>(bucket_overflow_histogram.size()), 0, nullptr, FLT_MAX, FLT_MAX,
-                ImVec2(0.F, 64.F));
-
-            ImGui::Text("Free Bucket Count : %u", static_cast<uint32_t>(free_bucket_count));
-            ImGui::Text("Used Bucket Count : %u", static_cast<uint32_t>(used_bucket_count));
-            ImGui::Text("Total Memory Size : %u MB", static_cast<uint32_t>(total_memory_size_in_bytes >> 20));
-        }
-    }
+    // The GI methods compared: stock GI-1 on its two caches, and our rays filtered three ways, all
+    // lit beyond direct light by SHaRC. Custom keeps the options given on the command line.
+    int method = static_cast<int>(std::min(options_.gi1_quality, 5u));
+    char const *methods[] = {"GI-1 (hash grid)", "GI-1 (SHaRC)", "ReBLUR, quarter res + CORTAO",
+        "GI-1 screen probes + CORTAO", "Split RC + CORTAO", "Custom (command line)"};
+    if (ImGui::Combo("GI method", &method, methods, 6))
+        capsaicin.setOption<uint32_t>("gi1_quality", static_cast<uint32_t>(method));
 }
 
 void GI1::generateDispatch(GfxBuffer const &count_buffer, uint32_t const group_size) const

@@ -146,7 +146,7 @@ Pixel main(in VertexParams params, in float3 barycentrics : SV_Barycentrics, in 
     // [Y. Tokuyoshi and A. S. Kaplanyan 2021 "Stable Geometric Specular Antialiasing with Projected-Space NDF Filtering"]
     const float roughnessAlpha = ConvertPerceptualRoughnessToAlpha(roughness);
     const float filteredAlpha2 = IsotropicNDFFiltering(ddx(vertex_normal), ddy(vertex_normal), roughnessAlpha * roughnessAlpha);
-    roughness = ConvertAlphaToPerceptualRoughness(sqrt(filteredAlpha2));
+    if (roughness > 0.0f) roughness = ConvertAlphaToPerceptualRoughness(sqrt(filteredAlpha2));
 
     pixel.roughness = roughness;
 #endif

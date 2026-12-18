@@ -49,7 +49,7 @@ public:
             FSR4,     /*< Use FSR 4.X */
         };
 
-        bool    taa_enable  = true;
+        bool    taa_enable  = false; // FSR, off by default
         uint8_t fsr_version = static_cast<uint8_t>(FSRVersion::Auto); /**< Choose which FSR version to use */
         bool    fsr_sharpen_enable    = true;
         float   fsr_sharpen_sharpness = 0.8F;

@@ -439,6 +439,8 @@ bool CapsaicinMain::initialise() noexcept
 
         vector<string> renderOptions;
         app.add_option("--render-options", renderOptions, "Additional render options");
+        string startDebugView;
+        app.add_option("--debug-view", startDebugView, "Start with this debug view, e.g. AmbientOcclusion");
 
         bool listScene = false;
         app.add_flag("--list-scenes", listScene, "List all available scenes and corresponding indexes");
@@ -611,9 +613,10 @@ bool CapsaicinMain::initialise() noexcept
                 }
                 else
                 {
-                    printString("Invalid command line value passed for '--render-options': " + opt,
-                        MessageLevel::Error);
-                    return false;
+                    // Each renderer registers only the options of its own techniques, such as bloom in
+                    // GI-1. Skip the others so that one command line works with every renderer.
+                    printString("Ignoring render option not used by this renderer: " + opt,
+                        MessageLevel::Warning);
                 }
             }
         }
@@ -644,6 +647,11 @@ bool CapsaicinMain::initialise() noexcept
             {
                 return false;
             }
+        }
+
+        if (!startDebugView.empty() && !Capsaicin::SetDebugView(startDebugView))
+        {
+            printString("Unknown debug view '" + startDebugView + "'", MessageLevel::Error);
         }
 
         // Check the passed in camera index
@@ -927,6 +935,38 @@ bool CapsaicinMain::renderFrame() noexcept
         if (gfxWindowIsKeyPressed(window, VK_F7))
         {
             drawUI = !drawUI;
+        }
+    }
+
+    // Test hook. VIEWER_TEST_MOVE="from to speed" walks the camera along a fixed weaving path
+    // between two frames, so benchmark runs can check behaviour during and after motion.
+    {
+        static int   moveFrom = -1, moveTo = 0x7fffffff;
+        static float moveSpeed = 1.0F;
+        static bool const parsed = [] {
+            char   text[64] = {};
+            size_t length   = 0;
+            if (getenv_s(&length, text, sizeof(text), "VIEWER_TEST_MOVE") == 0 && length)
+                (void)sscanf_s(text, "%d %d %f", &moveFrom, &moveTo, &moveSpeed);
+            return true;
+        }();
+        int const frame = static_cast<int>(Capsaicin::GetFrameIndex());
+        if (parsed && moveFrom >= 0 && frame >= moveFrom && frame < moveTo)
+        {
+            auto [position, forward, up] = Capsaicin::GetSceneCameraView();
+            if (Capsaicin::GetSceneCurrentCamera() != "User")
+            {
+                auto const fovY  = Capsaicin::GetSceneCameraFOV();
+                auto const range = Capsaicin::GetSceneCameraRange();
+                Capsaicin::SetSceneCamera("User");
+                Capsaicin::SetSceneCameraFOV(fovY);
+                Capsaicin::SetSceneCameraRange(range);
+            }
+            vec3 const  right = normalize(cross(forward, up));
+            float const phase = 0.05F * static_cast<float>(frame - moveFrom);
+            position += moveSpeed * (0.01F * forward + 0.01F * cos(phase) * right);
+            forward = normalize(forward + moveSpeed * 0.002F * cos(0.7F * phase) * right);
+            Capsaicin::SetSceneCameraView(position, forward, up);
         }
     }
 

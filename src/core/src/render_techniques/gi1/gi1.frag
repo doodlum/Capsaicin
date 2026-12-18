@@ -20,6 +20,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ********************************************************************/
 
+#ifdef GODOT45_RASTER
+#define G45_RASTER_PS
+#include "godot45_raster.hlsl"
+#else
+
 #include "gi1_shared.h"
 
 float3 g_Eye;
@@ -121,6 +126,14 @@ PS_OUTPUT ResolveGI1(in float4 pos : SV_Position)
 
     PS_OUTPUT output;
 
+    // The Godot SDFGI and HDDAGI debug views mark colours to show unshaded with alpha 2.
+    float4 debugRaw = g_IrradianceBuffer[did];
+    if (debugRaw.w == 2.0f)
+    {
+        output.lighting = float4(debugRaw.xyz, 1.0f);
+        return output;
+    }
+
 #ifdef DISABLE_SPECULAR_MATERIALS
 
     float3 irradiance = g_IrradianceBuffer[did].xyz;
@@ -140,8 +153,15 @@ PS_OUTPUT ResolveGI1(in float4 pos : SV_Position)
     float3 diffuse = evaluateLambert(materialBRDF.albedo) * diffuse_compensation * irradiance;
 
     // compute specular term with split-sum approximation
+// Godot SDFGI already blends directional radiance with diffuse probes
+    // at the reflection direction across the full roughness range.
+    // Cascade cones likewise cover the rough surfaces.
+#if defined(GI1_NRD) || defined(GODOT_SDFGI) || defined(SPLIT_SPECULAR)
+    float4 radiance_sum = g_ReflectionBuffer[did];
+#else
     float4 radiance_sum = (material_evaluated.roughness > g_GlossyReflectionsConstants.high_roughness_threshold
         ? float4(irradiance, PI) : g_ReflectionBuffer[did]);    // fall back to filtered irradiance past threshold
+#endif
     float2 lut = g_LutBuffer.SampleLevel(g_LinearSampler, float2(dotNV, material_evaluated.roughness), 0.0f).xy;
     float3 directional_albedo = saturate(materialBRDF.F0 * lut.x + (1.0f - materialBRDF.F0) * lut.y);
     float3 specular = directional_albedo * (radiance_sum.xyz / max(radiance_sum.w, 1.0f));
@@ -213,3 +233,4 @@ float4 DebugHashGridCells(in DebugHashGridCells_Params params) : SV_Target
 
     return float4(params.color.xyz, 1.0f);
 }
+#endif // GODOT45_RASTER

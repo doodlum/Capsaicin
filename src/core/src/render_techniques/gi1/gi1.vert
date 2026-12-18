@@ -20,6 +20,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ********************************************************************/
 
+#ifdef GODOT45_RASTER
+#define G45_RASTER_VS
+#include "godot45_raster.hlsl"
+#else
+
 #include "gi1_shared.h"
 
 float3 g_Eye;
@@ -263,3 +268,4 @@ DebugHashGridCells_Params DebugHashGridCells(in uint idx : SV_VertexID)
 
     return params;
 }
+#endif // GODOT45_RASTER

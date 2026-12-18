@@ -125,6 +125,8 @@ ConstantBuffer<GlossyReflectionsAtrousConstants> g_GlossyReflectionsAtrousConsta
 #include "gi_denoiser.hlsl"
 
 #define MAX_HIT_DISTANCE 1e9f
+#include "radiance_cascades.hlsl"
+#include "software_trace.hlsl"
 
 struct [raypayload] PopulateScreenProbesPayload
 {
@@ -1085,7 +1087,20 @@ void PopulateScreenProbesHandleMiss(inout PopulateScreenProbesPayload payload, R
 
 void PopulateScreenProbesTraceRay(uint did, inout PopulateScreenProbesPayload payload, RayInfo ray)
 {
-#if USE_INLINE_RT
+#if defined(GI1_SOFTWARE)
+    HitInfo hit;
+    float t;
+    if (SWWalk(ray, false, hit, t, 0))
+    {
+        payload.hit_dist = t;
+        PopulateScreenProbesHandleHit(did, payload, ray, hit);
+    }
+    else
+    {
+        payload.hit_dist = FLT_MAX;
+        PopulateScreenProbesHandleMiss(payload, ray);
+    }
+#elif USE_INLINE_RT
     ClosestRayQuery ray_query = TraceRay<ClosestRayQuery>(ray);
 
     // If we hit some geometry, we append a new world-space hash-grid cache query
@@ -1148,6 +1163,9 @@ void PopulateScreenProbes(uint did)
     float3 world  = interpolate(v0, v1, v2, barycentrics);
 
     RayInfo ray = MakeRayInfoClosest(world, normal, direction, MAX_HIT_DISTANCE);
+#ifdef GI1_SW_SURFACE
+    brixNormal = normal;
+#endif
 
     PopulateScreenProbesPayload payload;
     payload.sky_sample = float3(0.0f, 0.0f, 0.0f);
@@ -1155,6 +1173,71 @@ void PopulateScreenProbes(uint did)
 
     g_ScreenProbes_ProbeSpawnRadianceBuffer[did] = ScreenProbes_PackRadiance(float4(payload.sky_sample, payload.hit_dist));
 }
+
+#if USE_INLINE_RT
+#include "gi_cached_hit.hlsl"
+#include "gi_block_upscale.hlsl"
+// REBLUR's rays in gi_sharc.hlsl try the screen first too.
+#ifdef GI1_HYBRID_SSR
+#include "hybrid_ssr.hlsl"
+#endif
+// Keep unused Split RC root constants out of the SHaRC permutations. Split RC in our pipeline
+// takes SHaRC's tracer for the world probes its hits read.
+#if defined(GI1_SHARC) || defined(GI1_SPLIT_OURS)
+#include "gi_sharc.hlsl"
+#ifdef GI1_NRD_PROBES
+#include "gi_probes.hlsl"
+#endif
+#if defined(GI1_SDF_TRACE) || defined(GI1_NRD_GODOT) || defined(GI1_SPLIT_OURS)
+// The field passes, which share Split RC's helpers. With GI1_NRD_GODOT ReBLUR's hits read the
+// probes, and the probes trace with ReBLUR's tracer.
+#include "split_rc.hlsl"
+#include "godot_sdfgi.hlsl"
+#endif
+#else
+#include "split_rc.hlsl"
+#if defined(GI1_HDDA) || defined(GI1_SDF_TRACE)
+#if defined(GODOT_SDFGI) || defined(GI1_SDF_TRACE)
+#include "godot_sdfgi.hlsl"
+#else
+#include "hddagi.hlsl"
+#endif
+#endif
+#endif
+#endif
+#ifdef GODOT45
+// Godot 4.5's SDFGI, ported pass by pass: the standalone reference.
+#include "godot45.hlsl"
+#endif
+
+#ifdef RC_FALLBACK
+// Reuse GI-1's visibility queries, hit shading and world-space cache. The
+// filtered cone has no unique exit distance, so use the actual surface ray.
+[numthreads(64,1,1)]
+void RCFallback(uint slot : SV_DispatchThreadID)
+{
+    if (slot < g_RCCount[0]) PopulateScreenProbes(g_RCList[slot].x);
+}
+
+[numthreads(64,1,1)]
+void RCCombine(uint slot : SV_DispatchThreadID)
+{
+    if (slot >= g_RCCount[0]) return;
+    uint4 item=g_RCList[slot];
+    float4 rc=ScreenProbes_UnpackRadiance(item.yz);
+    float4 rt=ScreenProbes_UnpackRadiance(g_ScreenProbes_ProbeSpawnRadianceBuffer[item.x]);
+    float transmission=saturate(rc.a);
+    // RCResolve accepts ceil(64*fraction) ranks. Only the off-screen term
+    // is subsampled, so leave the screen contribution and distance intact.
+    float ranks=clamp(ceil(g_RCFraction*64),1,64);
+    rt.rgb=min(rt.rgb*(64/ranks),65504.0f);
+    float moment=asfloat(item.w);
+    float dist=rt.w<65504 ? moment+transmission*rt.w :
+        (transmission<0.999 ? moment/(1-transmission) : MAX_HIT_DISTANCE);
+    g_ScreenProbes_ProbeSpawnRadianceBuffer[item.x]=ScreenProbes_PackRadiance(
+        float4(rc.rgb+transmission*rt.rgb,dist));
+}
+#endif
 
 #if USE_INLINE_RT
 [numthreads(32, 1, 1)]
@@ -1197,15 +1280,21 @@ void BlendScreenProbes(in uint did : SV_DispatchThreadID, in uint local_id : SV_
         float3 direction = ScreenProbes_UnpackSample(g_ScreenProbes_ProbeSpawnSampleBuffer[did]);
         float4 radiance  = ScreenProbes_UnpackRadiance(g_ScreenProbes_ProbeSpawnRadianceBuffer[did]);
 
-        uint4 quantized_radiance = ScreenProbes_QuantizeRadiance(radiance);
-        uint2 sampled_cell       = uint2(mapToHemiOctahedronInverse(mul(direction, CreateTBN(normal))) * g_ScreenProbesConstants.probe_size);
-        uint  sampled_cell_index = sampled_cell.x + sampled_cell.y * g_ScreenProbesConstants.probe_size;
+#ifdef SPLIT_GI1_GATHER
+        // Leave unsupported bins empty for the standard GI-1 backup estimate.
+        if (radiance.w > 0.0f)
+#endif
+        {
+            uint4 quantized_radiance = ScreenProbes_QuantizeRadiance(radiance);
+            uint2 sampled_cell       = uint2(mapToHemiOctahedronInverse(mul(direction, CreateTBN(normal))) * g_ScreenProbesConstants.probe_size);
+            uint  sampled_cell_index = sampled_cell.x + sampled_cell.y * g_ScreenProbesConstants.probe_size;
 
-        InterlockedAdd(lds_ScreenProbes_RadianceValues[(sampled_cell_index << 2) + 0], quantized_radiance.x);
-        InterlockedAdd(lds_ScreenProbes_RadianceValues[(sampled_cell_index << 2) + 1], quantized_radiance.y);
-        InterlockedAdd(lds_ScreenProbes_RadianceValues[(sampled_cell_index << 2) + 2], quantized_radiance.z);
-        InterlockedAdd(lds_ScreenProbes_RadianceValues[(sampled_cell_index << 2) + 3], quantized_radiance.w);
-        InterlockedAdd(lds_ScreenProbes_RadianceSampleCounts[sampled_cell_index], 1);
+            InterlockedAdd(lds_ScreenProbes_RadianceValues[(sampled_cell_index << 2) + 0], quantized_radiance.x);
+            InterlockedAdd(lds_ScreenProbes_RadianceValues[(sampled_cell_index << 2) + 1], quantized_radiance.y);
+            InterlockedAdd(lds_ScreenProbes_RadianceValues[(sampled_cell_index << 2) + 2], quantized_radiance.z);
+            InterlockedAdd(lds_ScreenProbes_RadianceValues[(sampled_cell_index << 2) + 3], quantized_radiance.w);
+            InterlockedAdd(lds_ScreenProbes_RadianceSampleCounts[sampled_cell_index], 1);
+        }
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -1614,7 +1703,12 @@ void InterpolateScreenProbes(in uint2 did : SV_DispatchThreadID)
 
     w /= w.x + w.y + w.z + w.w; // weights must sum up to 1
 
-#   ifndef HAS_OCCLUSION
+#   if defined(GI1_SCREEN_OURS) && USE_INLINE_RT
+    // Our pipeline: read along CORTAO's bent normal; CORTAO's occlusion goes on after the filter.
+    float  ao         = 1.0f;
+    float3 irradiance = float3(0.0f, 0.0f, 0.0f);
+    normal            = GIDiffuseNormal(did, normalize(2.0f * g_ShadingNormalBuffer.Load(int3(did, 0)).xyz - 1.0f));
+#   elif !defined(HAS_OCCLUSION)
     float  ao         = 1.0f;
     float3 irradiance = float3(0.0f, 0.0f, 0.0f);
     normal            = normalize(2.0f * g_ShadingNormalBuffer.Load(int3(did, 0)).xyz - 1.0f);
@@ -1853,7 +1947,14 @@ void PopulateMultibounceCellsHandleHit(uint did, PopulateMultibounceCellsPayload
 
 void PopulateMultibounceCellsTraceRay(uint did, PopulateMultibounceCellsPayload payload, RayInfo ray)
 {
-#   if USE_INLINE_RT
+#if defined(GI1_SOFTWARE)
+    HitInfo hit;
+    float t;
+    if (SWWalk(ray, false, hit, t, 1))
+    {
+        PopulateMultibounceCellsHandleHit(did, payload, ray, hit, t);
+    }
+#elif USE_INLINE_RT
     ClosestRayQuery ray_query = TraceRay<ClosestRayQuery>(ray);
 
     // If we hit some geometry, we append a new world-space hash-grid cache query
@@ -1931,6 +2032,9 @@ void PopulateMultibounceCells(uint did)
 
     // Trace
     RayInfo ray_desc = MakeRayInfoClosest(world, normal, direction, MAX_HIT_DISTANCE);
+#ifdef GI1_SW_SURFACE
+    brixNormal = normal;
+#endif
 
     PopulateMultibounceCellsPayload payload;
     payload.brdf = brdf;
@@ -2021,7 +2125,18 @@ void PopulateCellsHandleMiss(uint did, inout PopulateCellsPayload payload, RayIn
 
 void PopulateCellsTraceRay(uint did, inout PopulateCellsPayload payload, RayInfo ray)
 {
-#if USE_INLINE_RT
+#if defined(GI1_SOFTWARE)
+    HitInfo hit;
+    float t;
+    if (SWWalk(ray, true, hit, t, 2))
+    {
+        PopulateCellsHandleHit(did, payload, ray);
+    }
+    else
+    {
+        PopulateCellsHandleMiss(did, payload, ray);
+    }
+#elif USE_INLINE_RT
     ShadowRayQuery ray_query = TraceRay<ShadowRayQuery>(ray);
 
     if (ray_query.CommittedStatus() == COMMITTED_NOTHING)
@@ -2074,6 +2189,9 @@ void PopulateCells(uint did)
 
     // Traverse the BVH
     RayInfo ray = MakeRayInfoShadow(world, normal, light_position, direction, selected_light);
+#ifdef GI1_SW_SURFACE
+    brixNormal = normal;
+#endif
 
     PopulateCellsPayload payload;
     payload.world       = world;
@@ -2800,6 +2918,11 @@ void ResampleReservoirs(in uint did : SV_DispatchThreadID)
 
 void TraceReflectionsHandleHit(uint did, inout TraceReflectionsPayload payload, RayInfo ray, HitInfo hit_info, float hit_distance)
 {
+#ifdef GI1_SPLIT_RC
+    payload.hit_distance = hit_distance;
+    payload.radiance = SplitShade(hit_info, ray.direction, did, splitReflection);
+    return;
+#endif
     float3 hit_position     = (ray.origin + hit_distance * ray.direction);
 
     uint hit_instance_index  = hit_info.instanceIndex;
@@ -2865,6 +2988,10 @@ void TraceReflectionsHandleHit(uint did, inout TraceReflectionsPayload payload, 
         // Use hash grid cache when previous frame lighting is not available
         if (!previous_frame_available)
         {
+#ifdef GI1_SHARC
+            payload.hit_distance = hit_distance;
+            payload.radiance = GISharcLighting(hit_info, ray.origin, ray.direction, hit_distance, did, false);
+#else
             // jitter hit position to reduce tiled artifacts
             float2 jitter = (2.0f * payload.s - 1.0f);
             jitter       *= HashGridCache_GetCellSize(hit_position);
@@ -2898,6 +3025,7 @@ void TraceReflectionsHandleHit(uint did, inout TraceReflectionsPayload payload, 
                 payload.radiance = radiance;
                 payload.hit_distance = hit_distance;
             }
+#endif
         }
     }
 }
@@ -2914,7 +3042,18 @@ void TraceReflectionsHandleMiss(uint did, inout TraceReflectionsPayload payload,
 
 void TraceReflectionsTraceRay(uint did, inout TraceReflectionsPayload payload, RayInfo ray)
 {
-#if USE_INLINE_RT
+#if defined(GI1_SOFTWARE)
+    HitInfo hit;
+    float t;
+    if (SWWalk(ray, false, hit, t, 3))
+    {
+        TraceReflectionsHandleHit(did, payload, ray, hit, t);
+    }
+    else
+    {
+        TraceReflectionsHandleMiss(did, payload, ray);
+    }
+#elif USE_INLINE_RT
     ClosestRayQuery ray_query = TraceRay<ClosestRayQuery>(ray);
 
     if (ray_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
@@ -2972,6 +3111,9 @@ void TraceReflections(in uint did)
     float3 detail_normal  = normalize(2.0f * g_ShadingNormalBuffer.Load(int3(full_pos, 0)).xyz - 1.0f);
 
     float  roughness = g_RoughnessBuffer.Load(int3(full_pos, 0)).x;
+#ifdef SPLIT_MIRROR_RAYS
+    roughness = 0.0f;
+#endif
 
     // Initialize blue noise sampler
     // do not use the same seed value with stochastic alpha testing
@@ -2983,7 +3125,8 @@ void TraceReflections(in uint did)
     Quaternion localRotation = QuaternionRotationZ(detail_normal);
     float3 localView = localRotation.transform(view_direction);
     float roughnessAlpha = ClampAlphaRoughness(ConvertPerceptualRoughnessToAlpha(roughness));
-    float3 newLight = sampleGGX(roughnessAlpha, localView, s);
+    // A perfect mirror has a delta lobe. Avoid the minimum GGX width.
+    float3 newLight = roughness == 0.0f ? localView * float3(-1,-1,1) : sampleGGX(roughnessAlpha, localView, s);
     float3 direction = normalize(localRotation.inverse().transform(newLight));
 
     // Get sampled direction PDF
@@ -2994,13 +3137,47 @@ void TraceReflections(in uint did)
     float specular_pdf = sampleGGXPDF(roughnessAlpha, roughnessAlphaSqr, dotNH, dotNV, localView);
 
     RayInfo ray = MakeRayInfoClosest(world, normal, direction, MAX_HIT_DISTANCE);
+#ifdef GI1_SW_SURFACE
+    brixNormal = normal;
+#endif
 
     TraceReflectionsPayload payload;
     payload.radiance     = 0.f;
     payload.s            = s;
     payload.hit_distance = TRACE_NONE_DISTANCE;
 
+#ifdef GI1_HYBRID_SSR
+    // Screen space first. Only rays it can't settle cost a world trace.
+    uint2  screen_pixel;
+    float  screen_distance;
+    float3 screen_light  = 0.0f;
+    bool   screen_result = SsrTrace(full_pos, direction, roughness == 0.0f, screen_pixel, screen_distance);
+    bool   settled       = screen_result && SsrHitLight(screen_pixel, screen_light);
+    if (settled)
+    {
+        payload.radiance     = screen_light;
+        payload.hit_distance = screen_distance;
+    }
+    if (!settled)
+#endif
+#if defined(SPLIT_CONE_FALLBACK) && defined(GI1_HYBRID_SSR)
+    {
+        // The gather left this pixel's cascade cone here. It has no single hit, so give the
+        // denoiser a typical room-scale distance.
+        payload.radiance     = g_ReflectionBuffer[full_pos].xyz;
+        payload.hit_distance = 5.0f;
+    }
+#else
     TraceReflectionsTraceRay(did, payload, ray);
+#endif
+#ifdef GI1_HYBRID_SSR
+    // Debug view. Green is a screen hit. World rays are red if the march left the screen,
+    // magenta if its hit was not trusted, cyan if last frame lacks that surface, white otherwise.
+    if (SsrParameter(8).y == 2 && !settled) payload.radiance = 0.0f;
+    if (SsrParameter(8).y == 1)
+        payload.radiance = settled ? float3(0, 1, 0) : screen_result ? float3(0, 1, 1) :
+            ssrWhy == 1 ? float3(1, 0, 0) : ssrWhy == 2 ? float3(1, 0, 1) : float3(1, 1, 1);
+#endif
 
     payload.radiance /= (1.0f + payload.radiance);
 
@@ -3986,6 +4163,9 @@ void NoDenoiserReflections(in uint2 did : SV_DispatchThreadID)
 #endif
     g_ReflectionBuffer[full_pos] = float4(GIDenoiser_RemoveNaNs(radiance), 1.f);        // Don't propagate NaNs
 }
+#if defined(GI1_REBLUR_REFLECTIONS) && !defined(GI1_NRD)
+#include "reblur_reflections.hlsl"
+#endif
 #endif
 
 //!

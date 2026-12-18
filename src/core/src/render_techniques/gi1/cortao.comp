@@ -1,0 +1,123 @@
+// CORTAO (theagentd/CORTAO, v1.0.3, MIT, Copyright (c) 2026 Daniel Isheden) as GI-1's screen space
+// AO, which multiplies the indirect diffuse. The three passes are the reference implementations'
+// callbacks around the unmodified CORTAO headers; CORTAO_PASS picks one. Shader model 6.8 samples
+// the integer packed buffer and lookup table directly.
+#define CORTAO_HLSL 1
+#define CORTAO_PERSPECTIVE_PROJECTION 1
+
+
+float4x4 g_View;                 // world to view, for the gbuffer's world space normals
+Texture2D g_DepthBuffer;
+Texture2D g_ShadingNormalBuffer; // world space normal as 0.5 * n + 0.5
+SamplerState g_NearestBorderSampler;
+SamplerState g_NearestClampSampler;
+
+float3 CORTAOViewNormal(int2 pixel)
+{
+    float3 n=normalize(2*g_ShadingNormalBuffer.Load(int3(pixel,0)).xyz-1);
+    return normalize(mul((float3x3)g_View,n));
+}
+
+#if CORTAO_PASS == 0
+#include "../../../../../../third_party/CORTAO/src/shaders/CORTAOPrepass.h"
+ConstantBuffer<CORTAOPrepassParameters> g_CortaoPrepass;
+RWTexture2D<uint> g_CortaoPacked[8];
+
+cortao_float cortao_loadDepth(cortao_int2 pixelCoords) { return g_DepthBuffer.Load(int3(pixelCoords,0)).x; }
+cortao_float3 cortao_loadNormal(cortao_int2 pixelCoords) { return CORTAOViewNormal(pixelCoords); }
+void cortao_writePackedData(cortao_int2 pixelCoords,cortao_int mipLevel,cortao_uint data) { g_CortaoPacked[mipLevel][pixelCoords]=data; }
+
+[numthreads(8,8,1)]
+void CORTAOPrepass(uint2 pixelCoords : SV_DispatchThreadID)
+{
+    cortao_prepass(pixelCoords,g_CortaoPrepass);
+}
+#elif CORTAO_PASS == 1
+#define CORTAO_16_BIT 0
+#define CORTAO_RAY_COUNT 16
+#define CORTAO_OCCLUDER_LOOKUP_TABLE 1
+#include "../../../../../../third_party/CORTAO/src/shaders/CORTAOMainPass.h"
+ConstantBuffer<CORTAOMainPassParameters> g_CortaoMain;
+Texture2D<uint> g_CortaoPackedRead;
+StructuredBuffer<uint> g_CortaoOccluderTable; // 24x24x16 texels of 16 ray bits, x fastest
+RWTexture2D<float> g_CortaoRaw;
+RWTexture2D<float4> g_CortaoBent; // world space bent normal as 0.5 * n + 0.5, w 1 where valid
+
+cortao_uint cortao_samplePackedData(cortao_float2 texCoords,cortao_float mipmap) { return g_CortaoPackedRead.SampleLevel(g_NearestBorderSampler,texCoords,mipmap); }
+cortao_half3 cortao_loadNormal(cortao_int2 pixelCoords) { return CORTAOViewNormal(pixelCoords); }
+// The clamp-to-edge nearest sample the reference takes, from a buffer: gfx cannot fill 3D textures.
+cortao_uint cortao_sampleOccluderLookupTable(cortao_float3 texCoords)
+{
+    uint3 texel=(uint3)clamp(floor(texCoords*float3(24,24,16)),0,float3(23,23,15));
+    return g_CortaoOccluderTable[texel.x+24*(texel.y+24*texel.z)];
+}
+void cortao_writeResult(cortao_int2 pixelCoords,cortao_half occlusion,cortao_half3 bentNormal,cortao_half3x3 tangentSpaceTransform,cortao_uint rayBits)
+{
+    g_CortaoRaw[pixelCoords]=occlusion;
+    // View space back to world: g_View's rotation is orthonormal, so its inverse is its transpose.
+    float3 world=mul((float3)bentNormal,(float3x3)g_View);
+    bool valid=all(isfinite(world)) && dot(world,world)>1e-6f;
+    g_CortaoBent[pixelCoords]=valid ? float4(0.5f*normalize(world)+0.5f,1) : 0;
+}
+
+// The reference's reordering of threads inside a group, for cache coherence.
+uint2 CORTAODeinterleave(uint index)
+{
+    uint2 p=uint2(index,index)>>uint2(0,1);
+    p&=0x5555u;
+    p=(p^(p>>1u))&0x3333u;
+    p=(p^(p>>2u))&0x0f0fu;
+    p=(p^(p>>4u))&0x00ffu;
+    return p;
+}
+
+[numthreads(16,16,1)]
+void CORTAOMain(uint2 workgroupID : SV_GroupID,uint localIndex : SV_GroupIndex)
+{
+    cortao_mainPass(workgroupID*16+CORTAODeinterleave(localIndex),g_CortaoMain);
+}
+#else
+#define CORTAO_16_BIT 1
+#define CORTAO_LARGE_FILTER 1
+#define CORTAO_FILTER_SYMMETRY 1
+#include "../../../../../../third_party/CORTAO/src/shaders/CORTAOFilterPass.h"
+ConstantBuffer<CORTAOFilterPassParameters> g_CortaoFilter;
+Texture2D<uint> g_CortaoPackedRead;
+Texture2D<float> g_CortaoRawRead;
+RWTexture2D<float> g_CortaoOutput;
+RWTexture2D<float4> g_IrradianceBuffer;
+RWTexture2D<float4> g_AmbientOcclusion;
+uint2 g_CortaoDimensions;
+// With traced diffuse (High) its irradiance already holds the rays' occlusion, which the unpack
+// wrote to g_AmbientOcclusion at the rays' rate. CORTAO then only adds what they missed:
+// min(CORTAO, ray AO) in place of the ray AO.
+uint g_CortaoCombine;
+
+cortao_uint4 cortao_gatherPackedData(cortao_float2 texCoords,cortao_int2 offset) { return g_CortaoPackedRead.Gather(g_NearestBorderSampler,texCoords,offset); }
+cortao_half4 cortao_gatherSSAO(cortao_float2 texCoords,cortao_int2 offset) { return (cortao_half4)g_CortaoRawRead.Gather(g_NearestBorderSampler,texCoords,offset); }
+void cortao_writeFilterOutput(cortao_int2 pixelCoords,cortao_half ssao) { g_CortaoOutput[pixelCoords]=ssao; }
+
+// Each thread filters a 2x2 block.
+[numthreads(8,8,1)]
+void CORTAOFilter(uint2 threadID : SV_DispatchThreadID)
+{
+    cortao_filterPass(threadID,g_CortaoFilter);
+}
+
+// GI-1's indirect diffuse times the filtered occlusion.
+[numthreads(8,8,1)]
+void CORTAOApply(uint2 pixel : SV_DispatchThreadID)
+{
+    if(any(pixel>=g_CortaoDimensions)) return;
+    float ao=g_CortaoOutput[pixel];
+    float scale=ao;
+    if(g_CortaoCombine!=0)
+    {
+        float rays=g_AmbientOcclusion[pixel].x;
+        ao=min(ao,rays);
+        scale=ao/max(rays,1e-3f);
+    }
+    g_IrradianceBuffer[pixel]*=float4(scale.xxx,1);
+    g_AmbientOcclusion[pixel]=float4(ao.xxx,1); // the AmbientOcclusion debug view
+}
+#endif

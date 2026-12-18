@@ -40,6 +40,39 @@ set_source_files_properties(${CAPSAICIN_SHADER_FILES}
 
 add_library(capsaicin SHARED)
 
+set(GI1_NRD_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/NRD" CACHE PATH "NRD 4.18.1 source")
+set(GI1_NRD_BUILD "${CMAKE_CURRENT_SOURCE_DIR}/../../out/nrd" CACHE PATH "Static DXIL NRD build")
+if(EXISTS "${GI1_NRD_BUILD}/bin/Release/NRD.lib" AND EXISTS "${GI1_NRD_ROOT}/Include/NRD.h"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/sharc/include/SharcCommon.h")
+    target_compile_definitions(capsaicin PRIVATE GI1_NRD_SDK)
+    set_source_files_properties(src/render_techniques/gi1/gi_nrd.cpp PROPERTIES INCLUDE_DIRECTORIES "${GI1_NRD_ROOT}/Include")
+    target_link_libraries(capsaicin PRIVATE "${GI1_NRD_BUILD}/bin/Release/NRD.lib"
+        "${GI1_NRD_BUILD}/_deps/shadermake-build/build/Release/ShaderMakeBlob.lib" d3d12)
+    # NRD built with REBLUR_PERFORMANCE_MODE, loaded at runtime for the performance mode option.
+    set(GI1_NRD_PERF_DLL "${GI1_NRD_BUILD}/../nrd_perf/NRD_perf.dll")
+    if(EXISTS "${GI1_NRD_PERF_DLL}")
+        add_custom_command(TARGET capsaicin POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${GI1_NRD_PERF_DLL}" "$<TARGET_FILE_DIR:capsaicin>")
+    endif()
+endif()
+
+set(BRIX_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/ffx114/sdk")
+if(EXISTS "${BRIX_SDK}/bin/ffx_sdk/ffx_brixelizer_x64.lib")
+    set_source_files_properties(src/render_techniques/gi1/brixelizer.cpp PROPERTIES INCLUDE_DIRECTORIES "${BRIX_SDK}/include")
+    target_compile_definitions(capsaicin PRIVATE GI1_BRIXELIZER_SDK)
+    target_link_libraries(capsaicin PRIVATE "${BRIX_SDK}/bin/ffx_sdk/ffx_brixelizer_x64.lib"
+        "${BRIX_SDK}/bin/ffx_sdk/ffx_backend_dx12_x64.lib" dxgi)
+endif()
+
+set(GI1_PHYSX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/PhysX/physx" CACHE PATH "PhysX SDK source root")
+set(GI1_PHYSX_LIB "${GI1_PHYSX_ROOT}/bin/win.x86_64.vc143.md/release" CACHE PATH "Static PhysX libraries")
+option(GI1_ENABLE_PHYSX "Enable the optional PhysX BVH4 software backend" ON)
+if(GI1_ENABLE_PHYSX AND EXISTS "${GI1_PHYSX_LIB}/PhysXCommon_static.lib")
+    target_include_directories(capsaicin SYSTEM PRIVATE "${GI1_PHYSX_ROOT}/include")
+    target_compile_definitions(capsaicin PRIVATE GI1_PHYSX PX_PHYSX_STATIC_LIB)
+    target_link_libraries(capsaicin PRIVATE "${GI1_PHYSX_LIB}/PhysXCommon_static.lib" "${GI1_PHYSX_LIB}/PhysXFoundation_static.lib")
+endif()
+
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN 1)
 include(GenerateExportHeader)
