@@ -63,7 +63,13 @@ FfxApiResource ToFfxApiResource(
 
     // Get resource description
     auto *const resource      = gfxTextureGetResource(gfx, texture);
-    auto const  resource_desc = resource->GetDesc();
+#if defined(_MSC_VER) || !defined(_WIN32)
+    auto const resource_desc = resource->GetDesc();
+#else
+    // The D3D12 headers' MinGW form returns the struct through an out-parameter.
+    D3D12_RESOURCE_DESC resource_desc;
+    resource->GetDesc(&resource_desc);
+#endif
 
     // Setup the FFX API resource descriptor
     FfxApiResource apiResource       = {};

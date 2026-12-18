@@ -29,7 +29,8 @@ THE SOFTWARE.
 #include <filesystem>
 #include <gfx_imgui.h>
 #include <imgui_stdlib.h>
-#include <ppl.h>
+#include "ppl_compat.h"
+#include <utility>
 #include <ranges>
 
 using namespace std;

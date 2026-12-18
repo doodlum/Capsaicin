@@ -28,6 +28,7 @@ set(GFX_ENABLE_GUI                ON CACHE BOOL "")
 
 # Gather dependencies
 include(FetchContent)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw-gfx-patch.cmake)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/gfx EXCLUDE_FROM_ALL)
 set_target_properties(gfx PROPERTIES FOLDER "third_party")
 set(BUILD_SHARED_LIBS OFF CACHE INTERNAL "" FORCE)
@@ -156,6 +157,7 @@ set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/install")
 
 # Build Capsaicin
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw.cmake)
 
 # Set up startup project
 set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}

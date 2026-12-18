@@ -1,0 +1,442 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 70b01a2..a101603 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -19,7 +19,9 @@ if(GFX_ENABLE_SCENE)
+ endif()
+ 
+ target_compile_features(gfx PUBLIC cxx_std_20)
+-target_compile_definitions(gfx PRIVATE USE_PIX)
++if(NOT MINGW) # WinPixEventRuntime only builds with MSVC
++    target_compile_definitions(gfx PRIVATE USE_PIX)
++endif()
+ if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
+     target_compile_options(gfx PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -pedantic -Werror>)
+     target_compile_options(gfx PRIVATE -Wa,-mbig-obj)
+@@ -169,7 +171,9 @@ FetchContent_Declare(
+     FIND_PACKAGE_ARGS NAMES winpixevent
+ )
+ FetchContent_MakeAvailable(winpixevent)
+-if(NOT winpixevent_FOUND)
++if(MINGW)
++    target_include_directories(gfx PRIVATE "${GFX_PIX_AMD_PATH}")
++elseif(NOT winpixevent_FOUND)
+     file(READ "${GFX_PIX_PATH}/include/WinPixEventRuntime/PIXEvents.h" PIXE_FILE_CONTENTS)
+     string(REPLACE "#define PIX_CONTEXT_EMIT_CPU_EVENTS" "# define PIX_CONTEXT_EMIT_CPU_EVENTS\n# include \"AmdPix3.h\"\n# define PIX_AMD_EXT\n" PIXE_FILE_CONTENTS "${PIXE_FILE_CONTENTS}")
+     string(REPLACE " PIXBeginEventOnContextCpu(destination" " RgpPIXBeginEventOnContextCpu(destination" PIXE_FILE_CONTENTS "${PIXE_FILE_CONTENTS}")
+diff --git a/gfx.cpp b/gfx.cpp
+index 88a40d6..42f6e35 100644
+--- a/gfx.cpp
++++ b/gfx.cpp
+@@ -32,6 +32,20 @@ SOFTWARE.
+ #include <d3d12shader.h>        // shader reflection
+ #include <dxgi1_6.h>            // IDXGIFactory6 + IDXGIOutput6
+ #include <filesystem>
++#include <cmath>
++#include <cstring>
++#include <format>
++#include <algorithm>
++using std::isnan;
++
++// D3D12 methods returning a struct (GetDesc, GetCPUDescriptorHandleForHeapStart, ...) take an
++// out-parameter instead in the D3D12 headers when building with MinGW, whose C++ ABI returns
++// small structs in registers where MSVC's COM ABI does not.
++#if defined(_MSC_VER) || !defined(_WIN32)
++#define GFX_D3D12_RETVAL(OBJECT, METHOD) ((OBJECT)->METHOD())
++#else
++#define GFX_D3D12_RETVAL(OBJECT, METHOD) ([&]() { decltype(std::declval<decltype(OBJECT)>()->METHOD(nullptr)) gfx_retval_ptr_ = nullptr; std::remove_pointer_t<decltype(gfx_retval_ptr_)> gfx_retval_; (OBJECT)->METHOD(&gfx_retval_); return gfx_retval_; }())
++#endif
+ 
+ #ifdef __clang__
+ #    pragma clang diagnostic push
+@@ -60,8 +74,14 @@ SOFTWARE.
+ #    pragma warning(disable : 4189) // local variable is initialized but not referenced
+ #    pragma warning(disable : 4211) // nonstandard extension used: redefined extern to static
+ #endif
++#include "gfx_mingw_uuids.h"   // IIDs for MinGW's __uuidof
+ #include <D3D12MemAlloc.h>      // D3D12 memory allocator
++#ifdef USE_PIX
+ #include <pix3.h>
++#else
++#define PIXBeginEvent(...)
++#define PIXEndEvent(...)
++#endif
+ #include <AmdPix3.h>
+ #ifdef __clang__
+ #    pragma clang diagnostic pop
+@@ -307,16 +327,16 @@ class GfxInternal
+     {
+         inline D3D12_CPU_DESCRIPTOR_HANDLE getCPUHandle(uint32_t descriptor_slot) const
+         {
+-            GFX_ASSERT(descriptor_slot < (descriptor_heap_ != nullptr ? descriptor_heap_->GetDesc().NumDescriptors : 0));
+-            D3D12_CPU_DESCRIPTOR_HANDLE cpu_handle = descriptor_heap_->GetCPUDescriptorHandleForHeapStart();
++            GFX_ASSERT(descriptor_slot < (descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(descriptor_heap_, GetDesc).NumDescriptors : 0));
++            D3D12_CPU_DESCRIPTOR_HANDLE cpu_handle = GFX_D3D12_RETVAL(descriptor_heap_, GetCPUDescriptorHandleForHeapStart);
+             cpu_handle.ptr += descriptor_slot * descriptor_handle_size_;
+             return cpu_handle;
+         }
+ 
+         inline D3D12_GPU_DESCRIPTOR_HANDLE getGPUHandle(uint32_t descriptor_slot) const
+         {
+-            GFX_ASSERT(descriptor_slot < (descriptor_heap_ != nullptr ? descriptor_heap_->GetDesc().NumDescriptors : 0));
+-            D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle = descriptor_heap_->GetGPUDescriptorHandleForHeapStart();
++            GFX_ASSERT(descriptor_slot < (descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(descriptor_heap_, GetDesc).NumDescriptors : 0));
++            D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle = GFX_D3D12_RETVAL(descriptor_heap_, GetGPUDescriptorHandleForHeapStart);
+             gpu_handle.ptr += descriptor_slot * descriptor_handle_size_;
+             return gpu_handle;
+         }
+@@ -1301,7 +1321,7 @@ public:
+         if(!SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+             return GFX_SET_ERROR(kGfxResult_InternalError, "Unable to create DXGI factory");
+ 
+-        if(!SUCCEEDED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter_))))
++        if(!SUCCEEDED(factory->EnumAdapterByLuid(GFX_D3D12_RETVAL(device, GetAdapterLuid), IID_PPV_ARGS(&adapter_))))
+             return GFX_SET_ERROR(kGfxResult_InternalError, "Unable to find interop adapter");
+ 
+         device_ = device;
+@@ -3511,7 +3531,7 @@ public:
+             command_list_->CopyResource(dst_texture.resource_, src_texture.resource_);
+         else
+         {
+-            for(uint32_t mip_level = 0; mip_level < min(dst.mip_levels, src.mip_levels); ++mip_level)
++            for(uint32_t mip_level = 0; mip_level < std::min(dst.mip_levels, src.mip_levels); ++mip_level)
+             {
+                 D3D12_TEXTURE_COPY_LOCATION dst_location = {};
+                 D3D12_TEXTURE_COPY_LOCATION src_location = {};
+@@ -3545,7 +3565,7 @@ public:
+             if(HasStencilBits(texture.format)) clear_flags |= D3D12_CLEAR_FLAG_STENCIL;
+             GFX_TRY(ensureTextureHasDepthStencilView(texture, gfx_texture, mip_level, slice));
+             GFX_ASSERT(gfx_texture.dsv_descriptor_slots_[mip_level][slice] != 0xFFFFFFFFu);
+-            D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++            D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+             D3D12_RECT
+             rect        = {};
+             rect.right  = (LONG)resource_desc.Width;
+@@ -3558,7 +3578,7 @@ public:
+         {
+             GFX_TRY(ensureTextureHasRenderTargetView(texture, gfx_texture, mip_level, slice));
+             GFX_ASSERT(gfx_texture.rtv_descriptor_slots_[mip_level][slice] != 0xFFFFFFFFu);
+-            D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++            D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+             D3D12_RECT
+             rect        = {};
+             rect.right  = (LONG)resource_desc.Width;
+@@ -3580,7 +3600,7 @@ public:
+         if(!texture.is2D())
+             return GFX_SET_ERROR(kGfxResult_InvalidOperation, "Cannot copy from a non-2D texture object");
+         Texture &gfx_texture = textures_[texture]; SetObjectName(gfx_texture, texture.name);
+-        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+         if(window_width_ != (uint32_t)resource_desc.Width || window_height_ != (uint32_t)resource_desc.Height)
+             return GFX_SET_ERROR(kGfxResult_InvalidOperation, "Cannot copy between texture objects that do not have the same dimensions");
+         GfxKernel const bound_kernel = bound_kernel_;
+@@ -3611,7 +3631,7 @@ public:
+         Texture &gfx_texture = textures_[dst]; SetObjectName(gfx_texture, dst.name);
+         uint32_t num_rows[D3D12_REQ_MIP_LEVELS] = {};
+         uint64_t row_sizes[D3D12_REQ_MIP_LEVELS] = {};
+-        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+         D3D12_PLACED_SUBRESOURCE_FOOTPRINT subresource_footprints[D3D12_REQ_MIP_LEVELS] = {};
+         device_->GetCopyableFootprints(&resource_desc, 0, dst.mip_levels, 0, subresource_footprints, num_rows, row_sizes, nullptr);
+         uint64_t buffer_offset = 0;
+@@ -3694,7 +3714,7 @@ public:
+         SetObjectName(gfx_texture, dst.name);
+         uint32_t num_rows[D3D12_REQ_MIP_LEVELS] = {};
+         uint64_t row_sizes[D3D12_REQ_MIP_LEVELS] = {};
+-        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+         D3D12_PLACED_SUBRESOURCE_FOOTPRINT subresource_footprints[D3D12_REQ_MIP_LEVELS] = {};
+         device_->GetCopyableFootprints(&resource_desc, face * dst.mip_levels, dst.mip_levels, 0, subresource_footprints, num_rows, row_sizes, nullptr);
+         uint64_t buffer_offset = 0;
+@@ -3741,7 +3761,7 @@ public:
+         Buffer &gfx_buffer = buffers_[dst]; SetObjectName(gfx_buffer, dst.name);
+         uint32_t num_rows[D3D12_REQ_MIP_LEVELS] = {};
+         uint64_t row_sizes[D3D12_REQ_MIP_LEVELS] = {};
+-        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+         D3D12_PLACED_SUBRESOURCE_FOOTPRINT subresource_footprints[D3D12_REQ_MIP_LEVELS] = {};
+         device_->GetCopyableFootprints(&resource_desc, 0, src.mip_levels, 0, subresource_footprints, num_rows, row_sizes, nullptr);
+         uint64_t buffer_offset = 0;
+@@ -4933,7 +4953,7 @@ public:
+         GfxBuffer buffer = {};
+         if(resource == nullptr)
+             return buffer;  // invalid parameter
+-        D3D12_RESOURCE_DESC const resource_desc = resource->GetDesc();
++        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(resource, GetDesc);
+         if(resource_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+         {
+             GFX_PRINT_ERROR(kGfxResult_InvalidOperation, "Cannot create a buffer object from a non-buffer resource");
+@@ -4963,7 +4983,7 @@ public:
+         GfxTexture texture = {};
+         if(resource == nullptr)
+             return texture; // invalid parameter
+-        D3D12_RESOURCE_DESC const resource_desc = resource->GetDesc();
++        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(resource, GetDesc);
+         switch(resource_desc.Dimension)
+         {
+         case D3D12_RESOURCE_DIMENSION_TEXTURE2D:
+@@ -5017,7 +5037,7 @@ public:
+         GfxAccelerationStructure acceleration_structure = {};
+         if(resource == nullptr)
+             return acceleration_structure;  // invalid parameter
+-        D3D12_RESOURCE_DESC const resource_desc = resource->GetDesc();
++        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(resource, GetDesc);
+         if(resource_desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+         {
+             GFX_PRINT_ERROR(kGfxResult_InvalidOperation, "Cannot create an acceleration structure object from a non-buffer resource");
+@@ -5172,7 +5192,7 @@ public:
+         {
+             ID3D12Resource *resource = nullptr;
+             D3D12MA::Allocation *allocation = nullptr;
+-            D3D12_RESOURCE_DESC const resource_desc = gfx_buffer.resource_->GetDesc();
++            D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_buffer.resource_, GetDesc);
+             D3D12MA::ALLOCATION_DESC
+             allocation_desc                = {};
+             allocation_desc.HeapType       = D3D12_HEAP_TYPE_DEFAULT;
+@@ -5783,8 +5803,8 @@ private:
+ 
+     uint64_t getDescriptorHeapId() const
+     {
+-        return (static_cast<uint64_t>(descriptors_.descriptor_heap_ != nullptr ? descriptors_.descriptor_heap_->GetDesc().NumDescriptors : 0) << 32) |
+-               (static_cast<uint64_t>(sampler_descriptors_.descriptor_heap_ != nullptr ? sampler_descriptors_.descriptor_heap_->GetDesc().NumDescriptors : 0));
++        return (static_cast<uint64_t>(descriptors_.descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(descriptors_.descriptor_heap_, GetDesc).NumDescriptors : 0) << 32) |
++               (static_cast<uint64_t>(sampler_descriptors_.descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(sampler_descriptors_.descriptor_heap_, GetDesc).NumDescriptors : 0));
+     }
+ 
+     template<typename TYPE>
+@@ -5960,7 +5980,7 @@ private:
+     uint32_t allocateDescriptor(uint32_t descriptor_count = 1)
+     {
+         uint32_t const descriptor_slot = freelist_descriptors_.allocate_slots(descriptor_count);
+-        uint32_t const size = (descriptors_.descriptor_heap_ != nullptr ? descriptors_.descriptor_heap_->GetDesc().NumDescriptors : 0);
++        uint32_t const size = (descriptors_.descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(descriptors_.descriptor_heap_, GetDesc).NumDescriptors : 0);
+         if(freelist_descriptors_.size() > size)
+         {
+             ID3D12DescriptorHeap *descriptor_heap = nullptr;
+@@ -5987,7 +6007,7 @@ private:
+     uint32_t allocateDSVDescriptor()
+     {
+         uint32_t const dsv_slot = freelist_dsv_descriptors_.allocate_slot();
+-        uint32_t const size = (dsv_descriptors_.descriptor_heap_ != nullptr ? dsv_descriptors_.descriptor_heap_->GetDesc().NumDescriptors : 0);
++        uint32_t const size = (dsv_descriptors_.descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(dsv_descriptors_.descriptor_heap_, GetDesc).NumDescriptors : 0);
+         if(freelist_dsv_descriptors_.size() > size)
+         {
+             ID3D12DescriptorHeap *descriptor_heap = nullptr;
+@@ -5997,8 +6017,8 @@ private:
+             descriptor_heap_desc.NumDescriptors += ((descriptor_heap_desc.NumDescriptors + 2) >> 1);
+             device_->CreateDescriptorHeap(&descriptor_heap_desc, IID_PPV_ARGS(&descriptor_heap));
+             if(descriptor_heap == nullptr) { freelist_dsv_descriptors_.free_slot(dsv_slot); return 0xFFFFFFFFu; };
+-            if(size > 0) device_->CopyDescriptorsSimple(size, descriptor_heap->GetCPUDescriptorHandleForHeapStart(),
+-                dsv_descriptors_.descriptor_heap_->GetCPUDescriptorHandleForHeapStart(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
++            if(size > 0) device_->CopyDescriptorsSimple(size, GFX_D3D12_RETVAL(descriptor_heap, GetCPUDescriptorHandleForHeapStart),
++                GFX_D3D12_RETVAL(dsv_descriptors_.descriptor_heap_, GetCPUDescriptorHandleForHeapStart), D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+             dsv_descriptors_.descriptor_handle_size_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+             collect(dsv_descriptors_);  // free previous descriptor heap
+             SetDebugName(descriptor_heap, "gfx_DSVDescriptorHeap");
+@@ -6015,7 +6035,7 @@ private:
+     uint32_t allocateRTVDescriptor()
+     {
+         uint32_t const rtv_slot = freelist_rtv_descriptors_.allocate_slot();
+-        uint32_t const size = (rtv_descriptors_.descriptor_heap_ != nullptr ? rtv_descriptors_.descriptor_heap_->GetDesc().NumDescriptors : 0);
++        uint32_t const size = (rtv_descriptors_.descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(rtv_descriptors_.descriptor_heap_, GetDesc).NumDescriptors : 0);
+         if(freelist_rtv_descriptors_.size() > size)
+         {
+             ID3D12DescriptorHeap *descriptor_heap = nullptr;
+@@ -6025,8 +6045,8 @@ private:
+             descriptor_heap_desc.NumDescriptors += ((descriptor_heap_desc.NumDescriptors + 2) >> 1);
+             device_->CreateDescriptorHeap(&descriptor_heap_desc, IID_PPV_ARGS(&descriptor_heap));
+             if(descriptor_heap == nullptr) { freelist_rtv_descriptors_.free_slot(rtv_slot); return 0xFFFFFFFFu; };
+-            if(size > 0) device_->CopyDescriptorsSimple(size, descriptor_heap->GetCPUDescriptorHandleForHeapStart(),
+-                rtv_descriptors_.descriptor_heap_->GetCPUDescriptorHandleForHeapStart(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
++            if(size > 0) device_->CopyDescriptorsSimple(size, GFX_D3D12_RETVAL(descriptor_heap, GetCPUDescriptorHandleForHeapStart),
++                GFX_D3D12_RETVAL(rtv_descriptors_.descriptor_heap_, GetCPUDescriptorHandleForHeapStart), D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+             rtv_descriptors_.descriptor_handle_size_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+             collect(rtv_descriptors_);  // free previous descriptor heap
+             SetDebugName(descriptor_heap, "gfx_RTVDescriptorHeap");
+@@ -6043,7 +6063,7 @@ private:
+     uint32_t allocateSamplerDescriptor()
+     {
+         uint32_t const sampler_slot = freelist_sampler_descriptors_.allocate_slot();
+-        uint32_t const size = (sampler_descriptors_.descriptor_heap_ != nullptr ? sampler_descriptors_.descriptor_heap_->GetDesc().NumDescriptors : 0);
++        uint32_t const size = (sampler_descriptors_.descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(sampler_descriptors_.descriptor_heap_, GetDesc).NumDescriptors : 0);
+         if(freelist_sampler_descriptors_.size() > size)
+         {
+             ID3D12DescriptorHeap *descriptor_heap = nullptr;
+@@ -6973,7 +6993,7 @@ private:
+                     }
+                     parameter.id_ = parameter.parameter_->id_;
+                 }
+-                GFX_ASSERT(descriptor_slot < (sampler_descriptors_.descriptor_heap_ != nullptr ? sampler_descriptors_.descriptor_heap_->GetDesc().NumDescriptors : 0));
++                GFX_ASSERT(descriptor_slot < (sampler_descriptors_.descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(sampler_descriptors_.descriptor_heap_, GetDesc).NumDescriptors : 0));
+                 if(is_compute)
+                     command_list_->SetComputeRootDescriptorTable(i, sampler_descriptors_.getGPUHandle(descriptor_slot));
+                 else
+@@ -6984,7 +7004,7 @@ private:
+                                                                                     dummy_descriptors_[parameter.type_]);
+             if(parameter.descriptor_slot_ != 0xFFFFFFFFu)
+                 initDescriptorParameter(kernel, program, invalidate_descriptors, parameter, descriptor_slot);
+-            GFX_ASSERT(descriptor_slot < (descriptors_.descriptor_heap_ != nullptr ? descriptors_.descriptor_heap_->GetDesc().NumDescriptors : 0));
++            GFX_ASSERT(descriptor_slot < (descriptors_.descriptor_heap_ != nullptr ? GFX_D3D12_RETVAL(descriptors_.descriptor_heap_, GetDesc).NumDescriptors : 0));
+             if(is_compute)
+                 command_list_->SetComputeRootDescriptorTable(i, descriptors_.getGPUHandle(descriptor_slot));
+             else
+@@ -7133,7 +7153,7 @@ private:
+ 
+     GfxResult ensureTextureHasUsageFlag(Texture &texture, D3D12_RESOURCE_FLAGS usage_flag)
+     {
+-        D3D12_RESOURCE_DESC resource_desc = texture.resource_->GetDesc();
++        D3D12_RESOURCE_DESC resource_desc = GFX_D3D12_RETVAL(texture.resource_, GetDesc);
+         if(!((resource_desc.Flags & usage_flag) != 0))
+         {
+             if(texture.isInterop())
+@@ -7183,7 +7203,7 @@ private:
+             gfx_texture.dsv_descriptor_slots_[mip_level][slice] = allocateDSVDescriptor();
+             if(gfx_texture.dsv_descriptor_slots_[mip_level][slice] == 0xFFFFFFFFu)
+                 return GFX_SET_ERROR(kGfxResult_OutOfMemory, "Unable to allocate DSV descriptor");
+-            D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++            D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+             D3D12_DEPTH_STENCIL_VIEW_DESC
+             dsv_desc        = {};
+             dsv_desc.Format = resource_desc.Format;
+@@ -7214,7 +7234,7 @@ private:
+             gfx_texture.rtv_descriptor_slots_[mip_level][slice] = allocateRTVDescriptor();
+             if(gfx_texture.rtv_descriptor_slots_[mip_level][slice] == 0xFFFFFFFFu)
+                 return GFX_SET_ERROR(kGfxResult_OutOfMemory, "Unable to allocate RTV descriptor");
+-            D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++            D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+             D3D12_RENDER_TARGET_VIEW_DESC
+             rtv_desc        = {};
+             rtv_desc.Format = resource_desc.Format;
+@@ -7246,7 +7266,7 @@ private:
+     {
+         GfxBuffer buffer = {};
+         Buffer *constant_buffer = buffers_.at(constant_buffer_pool_[fence_index_]);
+-        uint64_t constant_buffer_size = (constant_buffer != nullptr ? constant_buffer->resource_->GetDesc().Width : 0);
++        uint64_t constant_buffer_size = (constant_buffer != nullptr ? GFX_D3D12_RETVAL(constant_buffer->resource_, GetDesc).Width : 0);
+         if(constant_buffer_pool_cursors_[fence_index_] * 256 + data_size > constant_buffer_size || constant_buffer == nullptr)
+         {
+             constant_buffer_size += data_size;
+@@ -7270,7 +7290,7 @@ private:
+     {
+         D3D12_GPU_VIRTUAL_ADDRESS gpu_addr = {};
+         Buffer *constant_buffer = buffers_.at(constant_buffer_pool_[fence_index_]);
+-        uint64_t constant_buffer_size = (constant_buffer != nullptr ? constant_buffer->resource_->GetDesc().Width : 0);
++        uint64_t constant_buffer_size = (constant_buffer != nullptr ? GFX_D3D12_RETVAL(constant_buffer->resource_, GetDesc).Width : 0);
+         if(constant_buffer_pool_cursors_[fence_index_] * 256 + data_size > constant_buffer_size || constant_buffer == nullptr)
+         {
+             constant_buffer_size += data_size;
+@@ -8333,7 +8353,7 @@ private:
+                         }
+                         Buffer &gfx_buffer = buffers_[buffer];
+                         SetObjectName(gfx_buffer, buffer.name);
+-                        D3D12_RESOURCE_DESC const resource_desc = gfx_buffer.resource_->GetDesc();
++                        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_buffer.resource_, GetDesc);
+                         if(!((resource_desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0))
+                         {
+                             if(!invalidate_descriptor) continue;    // invalid resource use
+@@ -8404,7 +8424,7 @@ private:
+                         Texture &gfx_texture = textures_[texture];
+                         SetObjectName(gfx_texture, texture.name);
+                         uint32_t const mip_level = GetMipLevel(*parameter.parameter_, j);
+-                        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++                        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+                         if(mip_level >= (uint32_t)resource_desc.MipLevels)
+                         {
+                             if(!invalidate_descriptor) continue;    // already up to date
+@@ -8463,7 +8483,7 @@ private:
+                         Texture &gfx_texture = textures_[texture];
+                         SetObjectName(gfx_texture, texture.name);
+                         uint32_t const mip_level = GetMipLevel(*parameter.parameter_, j);
+-                        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++                        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+                         if(mip_level >= (uint32_t)resource_desc.MipLevels)
+                         {
+                             if(!invalidate_descriptor) continue;    // already up to date
+@@ -8527,7 +8547,7 @@ private:
+                         Texture &gfx_texture = textures_[texture];
+                         SetObjectName(gfx_texture, texture.name);
+                         uint32_t const mip_level = GetMipLevel(*parameter.parameter_, j);
+-                        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++                        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+                         if(mip_level >= (uint32_t)resource_desc.MipLevels)
+                         {
+                             if(!invalidate_descriptor) continue;    // already up to date
+@@ -8587,7 +8607,7 @@ private:
+                         Texture &gfx_texture = textures_[texture];
+                         SetObjectName(gfx_texture, texture.name);
+                         uint32_t const mip_level = GetMipLevel(*parameter.parameter_, j);
+-                        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++                        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+                         if(mip_level >= (uint32_t)resource_desc.MipLevels)
+                         {
+                             if(!invalidate_descriptor) continue;    // already up to date
+@@ -8652,7 +8672,7 @@ private:
+                         Texture &gfx_texture = textures_[texture];
+                         SetObjectName(gfx_texture, texture.name);
+                         uint32_t const mip_level = GetMipLevel(*parameter.parameter_, j);
+-                        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++                        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+                         if(mip_level >= (uint32_t)resource_desc.MipLevels)
+                         {
+                             if(!invalidate_descriptor) continue;    // already up to date
+@@ -8711,7 +8731,7 @@ private:
+                         Texture &gfx_texture = textures_[texture];
+                         SetObjectName(gfx_texture, texture.name);
+                         uint32_t const mip_level = GetMipLevel(*parameter.parameter_, j);
+-                        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++                        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+                         if(mip_level >= (uint32_t)resource_desc.MipLevels)
+                         {
+                             if(!invalidate_descriptor) continue;    // already up to date
+@@ -8776,7 +8796,7 @@ private:
+                         Texture &gfx_texture = textures_[texture];
+                         SetObjectName(gfx_texture, texture.name);
+                         uint32_t const mip_level = GetMipLevel(*parameter.parameter_, j);
+-                        D3D12_RESOURCE_DESC const resource_desc = gfx_texture.resource_->GetDesc();
++                        D3D12_RESOURCE_DESC const resource_desc = GFX_D3D12_RETVAL(gfx_texture.resource_, GetDesc);
+                         if(mip_level >= (uint32_t)resource_desc.MipLevels)
+                         {
+                             if(!invalidate_descriptor) continue;    // already up to date
+@@ -9426,7 +9446,7 @@ private:
+                         GFX_PRINT_ERROR(kGfxResult_InternalError, "Failed to create `%s' directory; cannot write shader cache", shader_cache_dir.c_str());
+                     created_shader_cache_directory = true;  // do not attempt creating the shader cache directory again
+                 }
+-                std::filesystem::path file_path(program.file_path_.c_str(), std::locale("en_US.UTF-8"));
++                std::filesystem::path file_path(std::u8string_view(reinterpret_cast<char8_t const *>(program.file_path_.c_str()))); // UTF-8, no named locale (MinGW only has "C")
+                 if(is_directory(file_path))
+                     shader_key_dir = relative(file_path).generic_wstring();
+                 else
+@@ -9888,7 +9908,7 @@ private:
+             ID3D12Resource *resource = nullptr;
+             D3D12MA::Allocation *allocation = nullptr;
+             D3D12_RESOURCE_DESC
+-            resource_desc        = texture.resource_->GetDesc();
++            resource_desc        = GFX_D3D12_RETVAL(texture.resource_, GetDesc);
+             resource_desc.Width  = window_width;
+             resource_desc.Height = window_height;
+             D3D12MA::ALLOCATION_DESC allocation_desc = {};
+diff --git a/gfx_mingw_uuids.h b/gfx_mingw_uuids.h
+new file mode 100644
+index 0000000..5c7293d
+--- /dev/null
++++ b/gfx_mingw_uuids.h
+@@ -0,0 +1,19 @@
++#pragma once
++// MinGW-w64's __uuidof needs every COM interface's IID declared with __CRT_UUID_DECL; the Agility SDK
++// and DXC headers only declare them for MSVC. dxguids.h (from DirectX-Headers) covers most of the
++// D3D12 interfaces, the rest that gfx uses are listed here.
++#if defined(__MINGW32__) && !defined(_MSC_VER)
++#include <d3d12.h>
++#include <dxguids.h>
++__CRT_UUID_DECL(ID3D12Device12, 0x5af5c532, 0x4c91, 0x4cd0, 0xb5, 0x41, 0x15, 0xa4, 0x05, 0x39, 0x5f, 0xc5)
++#ifndef GFX_MINGW_UUIDS_D3D12_ONLY // D3D12MemoryAllocator sees only d3d12.h
++#include <d3d12shader.h>
++#include <dxcapi.h>
++__CRT_UUID_DECL(ID3D12ShaderReflection, 0x5A58797D, 0xA72C, 0x478D, 0x8B, 0xA2, 0xEF, 0xC6, 0xB0, 0xEF, 0xE8, 0x8E)
++__CRT_UUID_DECL(ID3D12LibraryReflection, 0x8E349D19, 0x54DB, 0x4A56, 0x9D, 0xC9, 0x11, 0x9D, 0x87, 0xBD, 0xB8, 0x04)
++__CRT_UUID_DECL(IDxcBlob, 0x8BA5FB08, 0x5195, 0x40e2, 0xAC, 0x58, 0x0D, 0x98, 0x9C, 0x3A, 0x01, 0x02)
++__CRT_UUID_DECL(IDxcUtils, 0x4605C4CB, 0x2019, 0x492A, 0xAD, 0xA4, 0x65, 0xF2, 0x0B, 0xB7, 0xD6, 0x7F)
++__CRT_UUID_DECL(IDxcResult, 0x58346CDA, 0xDDE7, 0x4497, 0x94, 0x61, 0x6F, 0x87, 0xAF, 0x5E, 0x06, 0x59)
++__CRT_UUID_DECL(IDxcCompiler3, 0x228B4687, 0x5A6A, 0x4730, 0x90, 0x0C, 0x97, 0x02, 0xB2, 0x20, 0x3F, 0x54)
++#endif
++#endif

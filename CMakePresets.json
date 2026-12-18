@@ -52,6 +52,23 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "macos-release",
+      "displayName": "macOS (Windows x64 cross-build) Release",
+      "description": "Cross-compile the Windows x64 binaries on macOS with Clang and MinGW-w64; run them with run-macos.sh (Game Porting Toolkit / D3DMetal).",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "installDir": "${sourceDir}/out/install/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/mingw-w64-x86_64.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
     }
   ],
   "buildPresets": [
@@ -72,6 +89,12 @@
       "displayName": "x64-Release",
       "configurePreset": "x64-release",
       "description": "Release Windows build"
+    },
+    {
+      "name": "release-build-macos",
+      "displayName": "macOS Release",
+      "configurePreset": "macos-release",
+      "description": "Release Windows x64 build cross-compiled on macOS"
     }
   ]
 }

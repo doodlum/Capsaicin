@@ -56,6 +56,16 @@ Capsaicin uses the [CMake](https://cmake.org/) build system. See the [Getting St
 
 Additional third party resources used by Capsaicin will be acquired using CMakes inbuilt FetchContent functionality during CMake configuration. See the [Getting Started](./docs/development/getting_started.md) section for a list of used dependencies and how they are retrieved.
 
+### Building and running on macOS
+
+On Apple silicon Macs the Windows x64 binaries can be cross-compiled and run through Apple's [Game Porting Toolkit](https://developer.apple.com/games/game-porting-toolkit/) (Wine with D3DMetal, which translates Direct3D 12 and DXR to Metal):
+
+1. Install the toolchain: `brew install llvm mingw-w64 cmake ninja`, plus Game Porting Toolkit 3.0 or newer (the app in `/Applications`, or set `WINE` to its `wine64`).
+2. Build: `cmake --preset macos-release && cmake --build --preset release-build-macos`
+3. Run: `./run-macos.sh` (arguments are passed to the scene viewer).
+
+The build uses Clang targeting MinGW-w64 (`cmake/mingw-w64-x86_64.cmake`); `cmake/patches/gfx-mingw.patch` is applied to the gfx submodule during configuration. Under D3DMetal, GPU timestamp queries are unsupported, so per-pass timings read 0.
+
 ## Resources
 
 - [Documentation](./docs/index.md)

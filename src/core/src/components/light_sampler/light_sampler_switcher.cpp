@@ -26,6 +26,7 @@ THE SOFTWARE.
 #include "light_sampler.h"
 
 #include <memory>
+#include <utility>
 
 using namespace std;
 

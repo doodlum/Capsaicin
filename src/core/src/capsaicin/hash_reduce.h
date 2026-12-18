@@ -23,7 +23,7 @@ THE SOFTWARE.
 
 #include "capsaicin_internal.h"
 
-#include <ppl.h>
+#include "ppl_compat.h"
 
 namespace Capsaicin
 {
