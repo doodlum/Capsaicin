@@ -1251,6 +1251,17 @@ RenderOptionList GI1::getRenderOptions() noexcept
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_use_multibounce, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_disable_albedo_textures, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_disable_specular_materials, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_godot45, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_cascades, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_cell, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_rays, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_converge, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_occlusion, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_bounce, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_light_frames, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_sun, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_debug, options_));
+    newOptions.emplace(RENDER_OPTION_MAKE(gi1_g45_drift, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_hash_grid_cache_cell_size, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_hash_grid_cache_min_cell_size, options_));
     newOptions.emplace(RENDER_OPTION_MAKE(gi1_hash_grid_cache_tile_cell_ratio, options_));
@@ -1301,6 +1312,17 @@ GI1::RenderOptions GI1::convertOptions(RenderOptionList const &options) noexcept
     RENDER_OPTION_GET(gi1_use_multibounce, newOptions, options)
     RENDER_OPTION_GET(gi1_disable_albedo_textures, newOptions, options)
     RENDER_OPTION_GET(gi1_disable_specular_materials, newOptions, options)
+    RENDER_OPTION_GET(gi1_godot45, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_cascades, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_cell, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_rays, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_converge, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_occlusion, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_bounce, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_light_frames, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_sun, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_debug, newOptions, options)
+    RENDER_OPTION_GET(gi1_g45_drift, newOptions, options)
     RENDER_OPTION_GET(gi1_hash_grid_cache_cell_size, newOptions, options)
     RENDER_OPTION_GET(gi1_hash_grid_cache_min_cell_size, newOptions, options)
     RENDER_OPTION_GET(gi1_hash_grid_cache_tile_cell_ratio, newOptions, options)
@@ -1368,6 +1390,7 @@ SharedTextureList GI1::getSharedTextures() const noexcept
     textures.push_back({.name = "VisibilityDepth", .backup_name = "PrevVisibilityDepth"});
     textures.push_back({.name = "GeometryNormal", .backup_name = "PrevGeometryNormal"});
     textures.push_back({.name = "ShadingNormal", .backup_name = "PrevShadingNormal"});
+    textures.push_back({.name = "VertexNormal"}); // Godot 4.5 SDFGI debug view 11: no normal maps
     textures.push_back({.name = "Velocity"});
     textures.push_back({.name = "Gradients"});
     textures.push_back({.name = "Roughness", .backup_name = "PrevRoughness"});
@@ -1428,6 +1451,10 @@ bool GI1::init(CapsaicinInternal const &capsaicin) noexcept
     if (options_.gi1_use_multibounce)
     {
         base_defines.push_back("USE_MULTI_BOUNCE");
+    }
+    if (options_.gi1_godot45)
+    {
+        base_defines.push_back("GI1_GODOT45"); // ResolveGI1 takes the reflection as Godot's SDFGI gives it
     }
     auto const base_define_count = static_cast<uint32_t>(base_defines.size());
 
@@ -1695,6 +1722,11 @@ bool GI1::init(CapsaicinInternal const &capsaicin) noexcept
     filter_gi_kernel_ =
         gfxCreateComputeKernel(gfx_, gi1_program_, "FilterGI", base_defines.data(), base_define_count);
 
+    if (options_.gi1_godot45)
+    {
+        createGodot45Kernels(base_defines.data(), base_define_count);
+    }
+
     // Ensure our scratch memory is allocated
     screen_probes_.ensureMemoryIsAllocated(capsaicin);
     hash_grid_cache_.ensureMemoryIsAllocated(options_, debug_view_);
@@ -1735,6 +1767,7 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         || options.gi1_use_multibounce != options_.gi1_use_multibounce
         || light_sampler->needsRecompile(capsaicin) || needs_debug_view
         || options_.gi1_use_dxr10 != options.gi1_use_dxr10
+        || options_.gi1_godot45 != options.gi1_godot45
         || options_.gi1_hash_grid_cache_debug_stats != options.gi1_hash_grid_cache_debug_stats;
 
     bool const needs_hash_grid_clear =
@@ -2253,6 +2286,16 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         gfxCommandDispatchIndirect(gfx_, dispatch_command_buffer_);
     }
 
+    if (options.gi1_godot45)
+    {
+        // Godot 4.5's SDFGI: its cascades and probes light every pixel (G45Resolve writes the irradiance
+        // and reflection buffers), in place of the screen probes, radiance cache, reflections and GI denoiser.
+        light_sampler->update(capsaicin, this);
+        TimedSection const timed_section(*this, "Godot 4.5 SDFGI");
+        renderGodot45(capsaicin, render_dimensions);
+    }
+    else
+    {
     // Reproject the previous screen probes into the current frame
     {
         TimedSection const timed_section(*this, "ReprojectScreenProbes");
@@ -2926,6 +2969,8 @@ void GI1::render(CapsaicinInternal &capsaicin) noexcept
         }
     }
 
+    } // !gi1_godot45
+
     gfxProgramSetParameter(gfx_, gi1_program_, "g_IrradianceBuffer", irradiance_buffer_);
 
     // Finally, we can resolve the filtered lighting with the per-pixel material details
@@ -3109,6 +3154,10 @@ void GI1::terminate() noexcept
     gfxDestroyBuffer(gfx_, draw_command_buffer_);
     gfxDestroyBuffer(gfx_, dispatch_command_buffer_);
 
+    releaseGodot45();
+    gfxDestroyBuffer(gfx_, g45Triangles_);
+    g45Triangles_ = {};
+
     gfxDestroyProgram(gfx_, gi1_program_);
     gfxDestroyKernel(gfx_, resolve_gi1_kernel_);
     gfxDestroyKernel(gfx_, clear_counters_kernel_);
@@ -3211,6 +3260,47 @@ void GI1::renderGUI(CapsaicinInternal &capsaicin) const noexcept
         ImGui::Checkbox("Disable Specular Materials", &disable_specular))
     {
         capsaicin.setOption<bool>("gi1_disable_specular_materials", disable_specular);
+    }
+
+    if (auto godot45 = capsaicin.getOption<bool>("gi1_godot45");
+        ImGui::Checkbox("Godot 4.5 SDFGI", &godot45))
+    {
+        capsaicin.setOption<bool>("gi1_godot45", godot45);
+    }
+    if (capsaicin.getOption<bool>("gi1_godot45")
+        && ImGui::CollapsingHeader("Godot 4.5 SDFGI", ImGuiTreeNodeFlags_DefaultOpen))
+    {
+        auto cascades = static_cast<int32_t>(capsaicin.getOption<uint32_t>("gi1_g45_cascades"));
+        if (ImGui::SliderInt("Cascades", &cascades, 1, 4))
+        {
+            capsaicin.setOption<uint32_t>("gi1_g45_cascades", static_cast<uint32_t>(glm::clamp(cascades, 1, 4)));
+        }
+        auto &cell = capsaicin.getOption<float>("gi1_g45_cell");
+        ImGui::SliderFloat("Min Cell Size (m)", &cell, 0.01F, 2.0F);
+        auto rays = static_cast<int32_t>(capsaicin.getOption<uint32_t>("gi1_g45_rays"));
+        if (ImGui::SliderInt("Probe Rays", &rays, 4, 128))
+        {
+            capsaicin.setOption<uint32_t>("gi1_g45_rays", static_cast<uint32_t>(glm::clamp(rays, 4, 128)));
+        }
+        auto converge = static_cast<int32_t>(capsaicin.getOption<uint32_t>("gi1_g45_converge"));
+        if (ImGui::SliderInt("Frames to Converge (5 x (n + 1))", &converge, 0, 5))
+        {
+            capsaicin.setOption<uint32_t>("gi1_g45_converge", static_cast<uint32_t>(glm::clamp(converge, 0, 5)));
+        }
+        auto light_frames = static_cast<int32_t>(capsaicin.getOption<uint32_t>("gi1_g45_light_frames"));
+        if (ImGui::SliderInt("Frames to Update Lights (1 << n)", &light_frames, 0, 4))
+        {
+            capsaicin.setOption<uint32_t>(
+                "gi1_g45_light_frames", static_cast<uint32_t>(glm::clamp(light_frames, 0, 4)));
+        }
+        ImGui::SliderFloat("Bounce Feedback", &capsaicin.getOption<float>("gi1_g45_bounce"), 0.0F, 1.99F);
+        ImGui::Checkbox("Occlusion", &capsaicin.getOption<bool>("gi1_g45_occlusion"));
+        ImGui::Checkbox("Sun as Directional Light", &capsaicin.getOption<bool>("gi1_g45_sun"));
+        auto debug = static_cast<int32_t>(capsaicin.getOption<uint32_t>("gi1_g45_debug"));
+        if (ImGui::SliderInt("Debug View", &debug, 0, 14))
+        {
+            capsaicin.setOption<uint32_t>("gi1_g45_debug", static_cast<uint32_t>(glm::clamp(debug, 0, 14)));
+        }
     }
 
     if (ImGui::CollapsingHeader("Hash Grid Cache", ImGuiTreeNodeFlags_None))

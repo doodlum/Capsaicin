@@ -70,6 +70,22 @@ public:
         uint32_t gi1_hash_grid_cache_debug_max_bucket_overflow = 64;
         float    gi1_reservoir_cache_cell_size                 = 16.0F;
 
+        // Godot 4.5's SDFGI, ported pass by pass (godot45.cpp, godot45.hlsl), in place of GI-1's screen
+        // probes, radiance cache and reflections. The rest at Godot's defaults: environment cascades 4,
+        // min cell 0.2 m, occlusion off, bounce feedback 0.5; project settings 8 rays a probe, 30 frames
+        // to converge (index 5), lights over 4 frames (index 2).
+        bool     gi1_godot45          = false;
+        uint32_t gi1_g45_cascades     = 4;
+        float    gi1_g45_cell         = 0.2F;
+        uint32_t gi1_g45_rays         = 8;
+        uint32_t gi1_g45_converge     = 5;    // frames_to_converge: 5, 10, ... 30
+        bool     gi1_g45_occlusion    = false;
+        float    gi1_g45_bounce       = 0.5F;
+        uint32_t gi1_g45_light_frames = 2;    // frames_to_update_lights: 1, 2, 4, 8, 16
+        bool     gi1_g45_sun          = true; // the sky map's sun as a directional light
+        uint32_t gi1_g45_debug        = 0;    // 1 cascades, 2/3 the field's light/normals, 4/5 irradiance/reflection, 6 sun, 7 brute force
+        float    gi1_g45_drift        = 0.0F; // test: the cascades follow a point moving this far (m) along x a frame
+
         bool     gi1_glossy_reflections_halfres                            = true;
         uint32_t gi1_glossy_reflections_denoiser_mode                      = 1; // Atrous Ratio Estimator
         bool     gi1_glossy_reflections_cleanup_fireflies                  = true;
@@ -468,5 +484,16 @@ protected:
     // GI denoiser kernels:
     GfxKernel reproject_gi_kernel_;
     GfxKernel filter_gi_kernel_;
+
+    // Godot 4.5 SDFGI (godot45.cpp).
+    struct G45State;
+    G45State  *g45_ = nullptr;
+    GfxKernel  g45Kernels_[19] {};
+    GfxKernel  g45RasterKernel_ {}; // the voxelisation, drawn with the raster pipeline as Godot draws it
+    GfxTexture g45RasterTarget_ {}; // its unwritten colour target: the viewport
+    GfxBuffer  g45Triangles_ {};    // (instance, triangle) pairs the voxelisation draws
+    void       createGodot45Kernels(char const **defines, uint32_t count) noexcept;
+    void       renderGodot45(CapsaicinInternal &cap, uint2 size) noexcept;
+    void       releaseGodot45() noexcept;
 };
 } // namespace Capsaicin

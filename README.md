@@ -31,6 +31,16 @@ All common light types are supported when evaluating the indirect lighting compo
 
 Furthermore the technique can estimate direct lighting through its probe system for a subset of lights; namely emissive meshes and skylights.
 
+## Godot 4.5 SDFGI
+
+GI-1 can run [Godot Engine](https://godotengine.org) 4.5's SDFGI in place of its screen probes, radiance cache and reflections: a faithful port, pass by pass, of Godot's voxelisation (drawn with the raster pipeline, as Godot draws it), jump-flood SDF, probe occlusion, direct light, probe integration and GI pass (`src/core/src/render_techniques/gi1/godot45.cpp`, `godot45.hlsl`, `godot45_raster.hlsl`; Godot is MIT licensed). Where it differs from Godot, and why, is listed at the top of `godot45.hlsl`.
+
+Turn it on with the "Godot 4.5 SDFGI" checkbox in GI-1's settings, or on the command line:
+
+`scene_viewer --render-options gi1_godot45=true`
+
+Its settings default to Godot's: `gi1_g45_cascades` (4), `gi1_g45_cell` (min cell size, 0.2 m), `gi1_g45_rays` (8 a probe), `gi1_g45_converge` (frames to converge, index into 5, 10, ... 30; default 30), `gi1_g45_light_frames` (frames to update lights, index into 1, 2, 4, 8, 16; default 4), `gi1_g45_bounce` (0.5), `gi1_g45_occlusion` (off) and `gi1_g45_sun` (the sky map's sun as a directional light, on). `gi1_g45_debug` picks a debug view: 1 cascades, 2/3 the field's light/normals, 4/5 raw irradiance/reflection, 6 the extracted sun, 7 brute-force irradiance through the field, 13/14 Godot's own SDFGI and probe debug draws.
+
 ## Prerequisites
 
 - Direct3D12 Ultimate capable hardware and OS (Windows 10 20H2 or newer)
@@ -62,7 +72,7 @@ On Apple silicon Macs the Windows x64 binaries can be cross-compiled and run thr
 
 1. Install the toolchain: `brew install llvm mingw-w64 cmake ninja`, plus Game Porting Toolkit 3.0 or newer (the app in `/Applications`, or set `WINE` to its `wine64`).
 2. Build: `cmake --preset macos-release && cmake --build --preset release-build-macos`
-3. Run: `./run-macos.sh` (arguments are passed to the scene viewer).
+3. Run: `./run-macos.sh` (arguments are passed to the scene viewer), e.g. `./run-macos.sh --render-options gi1_godot45=true` for Godot 4.5 SDFGI.
 
 The build uses Clang targeting MinGW-w64 (`cmake/mingw-w64-x86_64.cmake`); `cmake/patches/gfx-mingw.patch` is applied to the gfx submodule during configuration. Under D3DMetal, GPU timestamp queries are unsupported, so per-pass timings read 0.
 

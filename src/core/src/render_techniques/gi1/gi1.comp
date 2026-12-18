@@ -4267,3 +4267,8 @@ void FormatBucketOverflow(in uint did : SV_DispatchThreadID)
 }
 #endif // DEBUG_HASH_STATS
 #endif
+
+#ifdef GODOT45
+// Godot 4.5's SDFGI, ported pass by pass (godot45.cpp runs its passes).
+#include "godot45.hlsl"
+#endif // GODOT45
