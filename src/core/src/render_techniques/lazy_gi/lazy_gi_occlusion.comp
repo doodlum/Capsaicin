@@ -1,0 +1,54 @@
+// LazyGI for Capsaicin. Released under the same MIT terms as Capsaicin.
+#include "lazy_gi_occlusion.hlsl"
+
+#define CORTAO_SAMPLE_COUNT 16
+#define CORTAO_RAY_COUNT 16
+#define CORTAO_OCCLUDER_LOOKUP_TABLE 1
+#include "render_techniques/lazy_gi/CORTAO/CORTAOMainPass.h"
+
+Texture2D<uint>        g_PackedBuffer;
+StructuredBuffer<uint> g_OccluderTable; // two 16 bit entries each
+RWTexture2D<float>     g_OcclusionOutput;
+
+static const uint3 OCCLUDER_SIZE = uint3(24, 24, 16);
+
+uint CortaoSamplePackedData(float2 uv, float mip)
+{
+    // The nearest texel of the nearest mip, nothing outside the screen
+    uint level = uint(clamp(mip + 0.5f, 0.0f, float(O.mip_count - 1u)));
+    uint2 size = max(CortaoGetResolution(O.packed_resolution) >> level, 1u);
+    return all(uv >= 0.0f) && all(uv < 1.0f) ? g_PackedBuffer.Load(int3(min(uint2(uv * float2(size)), size - 1u), level)) : 0u;
+}
+
+uint CortaoSampleOccluderLookupTable(float3 uvw)
+{
+    uint3 texel = min(uint3(max(uvw, 0.0f) * float3(OCCLUDER_SIZE)), OCCLUDER_SIZE - 1u);
+    uint index = texel.x + OCCLUDER_SIZE.x * (texel.y + OCCLUDER_SIZE.y * texel.z);
+    return (g_OccluderTable[index >> 1] >> ((index & 1u) * 16u)) & 0xFFFFu;
+}
+
+void CortaoWriteResult(int2 pixel, float occlusion, float3 bentNormal, float3x3 tangentSpace, uint rayBits)
+{
+    g_OcclusionOutput[pixel] = occlusion;
+}
+
+[numthreads(16, 16, 1)]
+void Occlusion(uint2 did : SV_DispatchThreadID)
+{
+    float2 inverseProjection = 1.0f / O.projection;
+    float radius = inverseProjection.y * LAZYGI_OCCLUSION_RADIUS * 2.0f;
+    float2 size = float2(CortaoGetResolution(O.packed_resolution));
+
+    CORTAOMainPassParameters parameters;
+    parameters.packedResolution = O.packed_resolution;
+    parameters.randomSeed = O.random_seed;
+    parameters.normalBias = inverseProjection.x / size.x * sqrt(2.0f);
+    parameters.maxApparentCircleRadiusCoefficient = radius / sqrt(radius * radius + 1.0f);
+    parameters.unprojectParams = float4(2.0f, -2.0f, -1.0f, 1.0f) * inverseProjection.xyxy;
+    parameters.projectionParams = float4(0.5f * O.projection.x, -0.5f * O.projection.y, -0.5f, -0.5f);
+    parameters.mipBias = log2(O.projection.y * size.y * 0.5f) - 4.0f;
+    parameters.inverseMaxSlopeCompensation = 1.0f / 4.0f;
+    parameters.backfaceThreshold = 0.5f;
+    parameters.backfaceBoost = 0.5f;
+    CortaoMainPass(did, parameters);
+}

@@ -1,0 +1,37 @@
+// LazyGI for Capsaicin. Released under the same MIT terms as Capsaicin.
+#include "lazy_gi_occlusion.hlsl"
+
+#define CORTAO_LARGE_FILTER 1
+#define CORTAO_FILTER_SYMMETRY 1
+#include "render_techniques/lazy_gi/CORTAO/CORTAOFilterPass.h"
+
+Texture2D<uint>    g_PackedBuffer;
+Texture2D<float>   g_OcclusionInput;
+RWTexture2D<float> g_OcclusionOutput;
+
+uint4 CortaoGatherPackedData(float2 uv, int2 offset)
+{
+    return g_PackedBuffer.GatherRed(g_PointBorderSampler, uv, offset);
+}
+
+float4 CortaoGatherSSAO(float2 uv, int2 offset)
+{
+    return g_OcclusionInput.GatherRed(g_PointBorderSampler, uv, offset);
+}
+
+void CortaoWriteFilterOutput(int2 pixel, float occlusion)
+{
+    g_OcclusionOutput[pixel] = occlusion;
+}
+
+// A thread filters two by two pixels
+[numthreads(8, 8, 1)]
+void OcclusionFilter(uint2 did : SV_DispatchThreadID)
+{
+    CORTAOFilterPassParameters parameters;
+    parameters.packedResolution = O.packed_resolution;
+    parameters.depthSensitivity = 512.0f;
+    parameters.normalSensitivity = 16.0f;
+    parameters._padding0 = 0u;
+    CortaoFilterPass(did, parameters);
+}

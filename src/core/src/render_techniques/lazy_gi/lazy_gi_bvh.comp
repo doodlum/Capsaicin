@@ -1,0 +1,204 @@
+// LazyGI for Capsaicin. Released under the same MIT terms as Capsaicin.
+//
+// GPU BVH build over every triangle of the scene, in world space (a linear BVH):
+//   ClearBounds -> ExtractTriangles -> ComputeMorton -> (sort by Morton code) -> BuildHierarchy -> Refit
+// Nodes 0 .. n-2 are internal (node 0 the root), nodes n-1 .. 2n-2 the leaves in sorted order.
+
+#include "lazy_gi_shared.h"
+
+uint                     g_TriangleCount;
+uint                     g_InstanceCount;
+StructuredBuffer<uint>   g_InstanceTriangleOffsets; // per instance: its first triangle (prefix sum), plus the total
+StructuredBuffer<uint>   g_IndexBuffer;
+StructuredBuffer<Vertex> g_VertexBuffer;
+uint                     g_VertexDataIndex;
+StructuredBuffer<Instance> g_InstanceBuffer;
+StructuredBuffer<float3x4> g_TransformBuffer;
+StructuredBuffer<Material> g_MaterialBuffer;
+
+RWStructuredBuffer<float4> g_Triangles;     // 3 per triangle: v0 | instance, v1 | primitive, v2 | flags
+RWStructuredBuffer<uint>   g_SceneBounds;   // 6: orderable min xyz, max xyz
+RWStructuredBuffer<uint>   g_MortonCodes;
+RWStructuredBuffer<uint>   g_SortedTriangles; // payload of the sort: triangle index per sorted position
+globallycoherent RWStructuredBuffer<float4> g_Nodes; // 2 per node: min | left, max | right
+RWStructuredBuffer<uint>   g_Parents;
+globallycoherent RWStructuredBuffer<uint> g_RefitCounters;
+
+#include "geometry/mesh.hlsl"
+#include "math/transform.hlsl"
+
+// Floats mapped to unsigned integers that keep their order (for atomic min / max)
+uint FloatToOrdered(float f)
+{
+    uint u = asuint(f);
+    return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+float OrderedToFloat(uint u)
+{
+    return asfloat((u & 0x80000000u) != 0u ? (u & 0x7FFFFFFFu) : ~u);
+}
+
+[numthreads(1, 1, 1)]
+void ClearBounds()
+{
+    g_SceneBounds[0] = 0xFFFFFFFFu;
+    g_SceneBounds[1] = 0xFFFFFFFFu;
+    g_SceneBounds[2] = 0xFFFFFFFFu;
+    g_SceneBounds[3] = 0u;
+    g_SceneBounds[4] = 0u;
+    g_SceneBounds[5] = 0u;
+}
+
+// The instance a triangle belongs to: the last whose first triangle is not after it
+uint FindInstance(uint triIndex)
+{
+    uint lo = 0u, hi = g_InstanceCount - 1u;
+    while (lo < hi)
+    {
+        uint mid = (lo + hi + 1u) >> 1;
+        if (g_InstanceTriangleOffsets[mid] <= triIndex) lo = mid;
+        else hi = mid - 1u;
+    }
+    return lo;
+}
+
+[numthreads(128, 1, 1)]
+void ExtractTriangles(uint2 thread : SV_DispatchThreadID)
+{
+    uint did = thread.x + thread.y * (LAZYGI_BVH_ROW * 128u);
+    if (did >= g_TriangleCount) return;
+    uint instanceIndex = FindInstance(did);
+    uint primitive = did - g_InstanceTriangleOffsets[instanceIndex];
+    Instance instance = g_InstanceBuffer[instanceIndex];
+    float3x4 transform = g_TransformBuffer[instance.transform_index];
+    Triangle tri = fetchVertices(instance, primitive);
+    float3 v0 = transformPoint(tri.v0, transform);
+    float3 v1 = transformPoint(tri.v1, transform);
+    float3 v2 = transformPoint(tri.v2, transform);
+
+    // Flags: bit 0 alpha tested, bit 1 two sided
+    Material material = g_MaterialBuffer[instance.material_index];
+    uint flags = (asuint(material.normal_alpha_side.w) != 0u ? 1u : 0u) | (asuint(material.normal_alpha_side.z) != 0u ? 2u : 0u);
+
+    g_Triangles[did * 3u + 0u] = float4(v0, asfloat(instanceIndex));
+    g_Triangles[did * 3u + 1u] = float4(v1, asfloat(primitive));
+    g_Triangles[did * 3u + 2u] = float4(v2, asfloat(flags));
+
+    float3 c = (v0 + v1 + v2) / 3.0f;
+    InterlockedMin(g_SceneBounds[0], FloatToOrdered(c.x));
+    InterlockedMin(g_SceneBounds[1], FloatToOrdered(c.y));
+    InterlockedMin(g_SceneBounds[2], FloatToOrdered(c.z));
+    InterlockedMax(g_SceneBounds[3], FloatToOrdered(c.x));
+    InterlockedMax(g_SceneBounds[4], FloatToOrdered(c.y));
+    InterlockedMax(g_SceneBounds[5], FloatToOrdered(c.z));
+}
+
+// 10 bits per axis, interleaved
+uint SpreadBits(uint v)
+{
+    v = (v * 0x00010001u) & 0xFF0000FFu;
+    v = (v * 0x00000101u) & 0x0F00F00Fu;
+    v = (v * 0x00000011u) & 0xC30C30C3u;
+    v = (v * 0x00000005u) & 0x49249249u;
+    return v;
+}
+
+[numthreads(128, 1, 1)]
+void ComputeMorton(uint2 thread : SV_DispatchThreadID)
+{
+    uint did = thread.x + thread.y * (LAZYGI_BVH_ROW * 128u);
+    if (did >= g_TriangleCount) return;
+    float3 lo = float3(OrderedToFloat(g_SceneBounds[0]), OrderedToFloat(g_SceneBounds[1]), OrderedToFloat(g_SceneBounds[2]));
+    float3 hi = float3(OrderedToFloat(g_SceneBounds[3]), OrderedToFloat(g_SceneBounds[4]), OrderedToFloat(g_SceneBounds[5]));
+    float3 c = (g_Triangles[did * 3u].xyz + g_Triangles[did * 3u + 1u].xyz + g_Triangles[did * 3u + 2u].xyz) / 3.0f;
+    float3 u = saturate((c - lo) / max(hi - lo, 1e-6f));
+    uint3 q = min(uint3(u * 1024.0f), 1023u);
+    g_MortonCodes[did] = (SpreadBits(q.x) << 2) | (SpreadBits(q.y) << 1) | SpreadBits(q.z);
+    g_SortedTriangles[did] = did;
+}
+
+// Length of the common prefix of the sorted codes at i and j (-1 out of range; equal codes split by index)
+int CommonPrefix(int i, int j)
+{
+    if (j < 0 || j >= int(g_TriangleCount)) return -1;
+    uint a = g_MortonCodes[i], b = g_MortonCodes[j];
+    if (a == b) return 32 + int(31u - firstbithigh(uint(i ^ j)));
+    return int(31u - firstbithigh(a ^ b));
+}
+
+[numthreads(128, 1, 1)]
+void BuildHierarchy(uint2 thread : SV_DispatchThreadID)
+{
+    uint did = thread.x + thread.y * (LAZYGI_BVH_ROW * 128u);
+    uint n = g_TriangleCount;
+    if (did + 1u >= n) return; // n - 1 internal nodes
+    int i = int(did);
+
+    // Direction of the node's range, and its other end
+    int d = (CommonPrefix(i, i + 1) - CommonPrefix(i, i - 1)) >= 0 ? 1 : -1;
+    int minPrefix = CommonPrefix(i, i - d);
+    int lmax = 2;
+    while (CommonPrefix(i, i + lmax * d) > minPrefix) lmax *= 2;
+    int l = 0;
+    for (int t = lmax / 2; t >= 1; t /= 2)
+    {
+        if (CommonPrefix(i, i + (l + t) * d) > minPrefix) l += t;
+    }
+    int j = i + l * d;
+
+    // Split position: the last index sharing more than the range's common prefix with i
+    int nodePrefix = CommonPrefix(i, j);
+    int s = 0;
+    int step = l;
+    do
+    {
+        step = (step + 1) >> 1;
+        if (CommonPrefix(i, i + (s + step) * d) > nodePrefix) s += step;
+    } while (step > 1);
+    int split = i + s * d + min(d, 0);
+
+    uint leafBase = n - 1u;
+    uint left = (min(i, j) == split) ? leafBase + uint(split) : uint(split);
+    uint right = (max(i, j) == split + 1) ? leafBase + uint(split + 1) : uint(split + 1);
+    g_Nodes[did * 2u + 0u].w = asfloat(left);
+    g_Nodes[did * 2u + 1u].w = asfloat(right);
+    g_Parents[left] = did;
+    g_Parents[right] = did;
+    g_RefitCounters[did] = 0u;
+}
+
+[numthreads(128, 1, 1)]
+void Refit(uint2 thread : SV_DispatchThreadID)
+{
+    uint did = thread.x + thread.y * (LAZYGI_BVH_ROW * 128u);
+    uint n = g_TriangleCount;
+    if (did >= n) return;
+
+    // The leaf: its triangle's bounds
+    uint node = n - 1u + did;
+    uint tri = g_SortedTriangles[did];
+    float3 a = g_Triangles[tri * 3u].xyz, b = g_Triangles[tri * 3u + 1u].xyz, c = g_Triangles[tri * 3u + 2u].xyz;
+    g_Nodes[node * 2u + 0u] = float4(min(a, min(b, c)), asfloat(tri));
+    g_Nodes[node * 2u + 1u] = float4(max(a, max(b, c)), asfloat(LAZYGI_INVALID));
+    if (n == 1u) return;
+
+    // Up the tree: the second child to arrive at a node writes its bounds
+    DeviceMemoryBarrier();
+    node = g_Parents[node];
+    for (;;)
+    {
+        uint arrived;
+        InterlockedAdd(g_RefitCounters[node], 1u, arrived);
+        if (arrived == 0u) return;
+        DeviceMemoryBarrier();
+        uint left = asuint(g_Nodes[node * 2u + 0u].w);
+        uint right = asuint(g_Nodes[node * 2u + 1u].w);
+        float3 lmin = g_Nodes[left * 2u + 0u].xyz, lmax = g_Nodes[left * 2u + 1u].xyz;
+        float3 rmin = g_Nodes[right * 2u + 0u].xyz, rmax = g_Nodes[right * 2u + 1u].xyz;
+        g_Nodes[node * 2u + 0u] = float4(min(lmin, rmin), asfloat(left));
+        g_Nodes[node * 2u + 1u] = float4(max(lmax, rmax), asfloat(right));
+        DeviceMemoryBarrier();
+        if (node == 0u) return;
+        node = g_Parents[node];
+    }
+}

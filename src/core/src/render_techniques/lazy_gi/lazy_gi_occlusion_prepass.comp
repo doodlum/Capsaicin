@@ -1,0 +1,28 @@
+// LazyGI for Capsaicin. Released under the same MIT terms as Capsaicin.
+#include "lazy_gi_occlusion.hlsl"
+#include "render_techniques/lazy_gi/CORTAO/CORTAOPrepass.h"
+
+Texture2D         g_DepthBuffer;
+RWTexture2D<uint> g_PackedMips[8];
+
+float CortaoLoadDepth(int2 pixel)
+{
+    return g_DepthBuffer.Load(int3(pixel, 0)).x;
+}
+
+void CortaoWritePackedData(int2 pixel, int mip, uint data)
+{
+    g_PackedMips[mip][pixel] = data;
+}
+
+[numthreads(8, 8, 1)]
+void OcclusionPrepass(uint2 did : SV_DispatchThreadID)
+{
+    CORTAOPrepassParameters parameters = (CORTAOPrepassParameters)0;
+    parameters.packedResolution = O.packed_resolution;
+    parameters.depthScale = O.depth_scale;
+    parameters.depthOffset = O.depth_offset;
+    parameters.randomSeed = O.random_seed;
+    parameters.mipCount = O.mip_count;
+    CortaoPrepass(did, parameters);
+}
